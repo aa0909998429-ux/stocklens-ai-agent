@@ -12,21 +12,23 @@
 
 ## 操作流程
 
-1. 使用者輸入股票代號、日期區間與分析需求，或上傳歷史股價 CSV。
-2. Planning Agent 判斷需要執行的分析步驟。
-3. Tool Use Agent 選擇資料驗證、報酬率、均線、波動度、最大回撤及圖表工具。
-4. Python 工具執行實際計算並回傳結構化結果。
-5. Gemini 根據結果產生摘要，清楚區分事實、解讀與限制。
-6. Gradio 顯示圖表、數值、資料日期、來源及工具呼叫紀錄。
+1. 使用者上傳歷史股價 CSV 並輸入分析問題。
+2. 資料工具先驗證欄位、日期、OHLC 關係與缺失值。
+3. Python 工具計算期間報酬率、均線、波動度與最大回撤。
+4. Planner Agent 根據可用指標規劃解讀步驟。
+5. Analyst Agent 解讀工具結果；未設定 Gemini 時使用離線規則。
+6. Critic Agent 檢查內容是否超出資料或含有不適當的投資指示。
+7. 報告 Guardrail 再過濾買賣指令、目標價與保證獲利內容。
+8. Gradio 顯示圖表、資料期間、來源及完整工具／Agent 紀錄。
 
 ## 使用技術
 
-- Google Gemini API：理解問題、Planning、Function Calling 與結果解讀
+- Google Gemini API：選用的 Planning 與結果解讀；失敗時使用離線 fallback
 - Python、Pandas、NumPy：資料清理與指標計算
 - Plotly：互動式股價、均線及成交量圖表
 - Gradio：輸入、圖表、摘要與工具紀錄介面
 - CSV：最小可行版本的可靠資料輸入
-- TWSE OpenAPI／Alpha Vantage：後續公開資料來源候選
+- TWSE OpenAPI：最新每日市場快照資料層（不誤稱歷史或盤中即時資料）
 
 ## 最小可行版本
 
@@ -40,8 +42,7 @@ CSV 模式不依賴即時 API，即使外部 API 額度不足或無法連線，�
 
 ## 後續擴充
 
-- Gemini Function Calling 與多工具規劃
-- 公開 API 自動取得歷史資料
+- 公開 API 自動取得可重現的歷史時間序列
 - 兩檔股票歷史報酬與風險比較
 - RSI、MACD 等技術指標
 - 分析報告下載
@@ -57,7 +58,7 @@ CSV 模式不依賴即時 API，即使外部 API 額度不足或無法連線，�
 
 ## 目前進度
 
-目前已完成題目、架構與 CSV 分析原型，並建立資料驗證及歷史指標測試。Gemini Agent、股票公開資料 API、雙股票比較與完整報告仍屬後續工作，不宣稱已完成。
+目前已完成 CSV 分析、Planner／Analyst／Critic 編排、Gemini 選用介面、離線備援、TWSE 最新每日快照資料層、快取、結構化報告與安全防護。雙股票比較、報告下載及公開歷史時間序列仍屬後續工作；TWSE 快照不會被描述為即時行情或拿來計算多日指標。
 
 ## 免責聲明
 

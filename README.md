@@ -1,36 +1,33 @@
 # StockLens：AI 股市歷史資料分析 Agent
 
-StockLens 是一個以 **Tool Use** 與 **Planning** 為核心的課程期末專案。使用者輸入股票、日期區間與分析需求後，Agent 將規劃分析步驟，呼叫 Python 工具計算歷史報酬、移動平均、波動度與最大回撤，再透過 Gradio 顯示圖表、結果與工具紀錄。
+StockLens 是一個以 **Multi-Agent、Tool Use 與 Planning** 為核心的課程期末專案。使用者上傳歷史股價 CSV 並輸入問題後，Planner、Analyst、Critic 三個 Agent 會依序規劃、解讀與檢查；報酬、移動平均、波動度與最大回撤則由 Python 工具實際計算。Gradio 會同時顯示圖表、報告和每一步執行紀錄。
 
 > 本專案僅供課程展示、資料分析與學習使用，不構成投資建議或獲利保證。
 
 ## 目前狀態
 
 - [x] 完成專案題目、流程與技術架構
-- [x] 建立可離線執行的 CSV 分析原型
+- [x] 建立可離線執行的 CSV 分析介面
 - [x] 建立資料驗證與歷史風險指標測試
-- [ ] 串接 Gemini Function Calling／Planning
-- [ ] 串接公開股票資料 API
+- [x] 完成 Planner → Analyst → Critic 多 Agent 編排
+- [x] 串接可選用的 Gemini 文字生成與離線備援
+- [x] 建立 TWSE 最新每日市場快照資料層與檔案快取
+- [x] 加入投資建議文字防護與結構化報告
 - [ ] 加入雙股票比較與分析報告下載
 
-目前的原型不需要股票 API 或 Gemini Key，只要上傳 CSV 即可分析；外部服務失效時仍能完成核心展示。
+目前版本不需要股票 API 或 Gemini Key，只要上傳 CSV 即可完成多 Agent 分析；Gemini 未設定或呼叫失敗時，會自動改用可重現的離線規則。
 
 ## 概念流程
 
 ```mermaid
 flowchart LR
-    A[使用者輸入股票、期間與問題] --> B[Planning Agent 拆解分析步驟]
-    B --> C{選擇工具}
-    C --> D[讀取 CSV／公開資料]
-    C --> E[計算報酬與技術指標]
-    C --> F[計算波動度與最大回撤]
-    C --> G[產生股價與成交量圖]
-    D --> H[資料品質檢查]
-    E --> H
-    F --> H
-    G --> H
-    H --> I[Gemini 根據工具結果解讀]
-    I --> J[Gradio 顯示圖表、摘要與工具紀錄]
+    A[使用者上傳 CSV 並輸入問題] --> B[資料驗證與正規化]
+    B --> C[Python 工具計算歷史指標]
+    C --> D[Planner 規劃解讀步驟]
+    D --> E[Analyst 解讀工具結果]
+    E --> F[Critic 檢查資料忠實度與安全邊界]
+    F --> G[Guardrail 移除交易指示與獲利承諾]
+    G --> H[Gradio 顯示報告、圖表與完整紀錄]
 ```
 
 ## CSV 格式
@@ -53,6 +50,27 @@ python app.py
 
 執行後開啟終端機顯示的本機 Gradio 網址。
 
+## Gemini API Key（選用）
+
+Key 要到 [Google AI Studio](https://aistudio.google.com/app/apikey) 建立，**不是 Hugging Face Token**。不要把 Key 寫進程式、Notebook 文字或 GitHub；本機可使用環境變數：
+
+```powershell
+$env:GEMINI_API_KEY="你的金鑰"
+$env:GEMINI_MODEL="gemini-2.5-flash"
+python app.py
+```
+
+Colab 建議把 Key 存在左側鑰匙圖示的 Secrets，名稱設為 `GEMINI_API_KEY`，再於 Notebook 讀取：
+
+```python
+import os
+from google.colab import userdata
+
+os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
+```
+
+沒有 Key 時不要勾選介面的 Gemini 選項，系統仍會完整展示多 Agent 流程。
+
 ## 目前原型可完成
 
 - 驗證必要欄位、日期、數值、缺失值與重複日期
@@ -61,7 +79,10 @@ python app.py
 - 計算日波動度與年化歷史波動度
 - 計算最大回撤
 - 顯示 5 日及 20 日移動平均線
-- 顯示分析結果與工具呼叫紀錄
+- 顯示 Planner、Analyst、Critic 的輸出模式與執行紀錄
+- Gemini/API 失敗時自動改用離線規則
+- 過濾買進、賣出、目標價及保證獲利等不適當結論
+- 將 CSV 與 TWSE 正規化結果寫入簡易快取
 
 ## 預計工具
 
@@ -72,16 +93,26 @@ python app.py
 | `calculate_metrics` | 計算報酬率、波動度與最大回撤 |
 | `add_moving_averages` | 計算移動平均線 |
 | `draw_stock_chart` | 產生股價及成交量圖 |
+| `run_multi_agent_analysis` | 執行 Planner、Analyst、Critic |
+| `build_historical_report` | 建立含來源、期間、限制與免責聲明的報告 |
+| `fetch_twse_snapshot` | 讀取 TWSE 最新每日市場快照（資料層） |
 | `compare_stocks` | 比較兩檔股票的歷史表現（規劃中） |
 
 ## 資料來源規劃
 
-第一階段使用使用者上傳的 CSV，以確保可重現與可離線展示。第二階段才評估串接：
+主要分析流程使用使用者上傳的 CSV，以確保可重現與可離線展示。資料層另已支援：
 
-- [臺灣證券交易所 OpenAPI](https://openapi.twse.com.tw/)
-- [Alpha Vantage API](https://www.alphavantage.co/documentation/)
+- [臺灣證券交易所 OpenAPI](https://openapi.twse.com.tw/) 的 `STOCK_DAY_ALL` 最新每日市場快照
 
-所有畫面都應標示資料日期及來源，不將延遲資料描述為即時行情。
+該端點回傳最新每日市場快照，不是歷史時間序列或盤中即時報價；因此目前 Gradio 的歷史指標仍以 CSV 為主，不會拿單筆快照計算波動度或回撤。
+
+## 測試
+
+```bash
+pytest -q
+```
+
+測試完全不呼叫真實 Gemini 或 TWSE 網路，使用注入的假 client 驗證 API 失敗、快取、欄位正規化、多 Agent fallback 與安全防護。
 
 ## 專案限制
 
