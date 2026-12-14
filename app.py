@@ -47,12 +47,16 @@ from stocklens.agents import run_multi_agent_analysis
 from stocklens.analysis import (
     add_moving_averages,
     calculate_metrics,
+    describe_patterns,
     describe_price_path,
+    monthly_returns,
     price_path_series,
+    volume_spikes,
 )
 from stocklens.data_sources import DataSourceError, load_csv_data
 from stocklens.gemini import GeminiConfigurationError, create_gemini_llm
 from stocklens.compare import MAX_SERIES, compare_series, comparison_points
+from stocklens.periods import PERIOD_ALL, PERIOD_CHOICES, PERIOD_CUSTOM, select_period
 from stocklens.plain_language import plain_points
 from stocklens.report_export import build_report_html, write_report_file
 from stocklens.reporting import build_historical_report
@@ -67,6 +71,8 @@ from stocklens.ui import (
     AGENT_MODE_LABELS,
     StageState,
     build_compare_chart,
+    build_distribution_chart,
+    build_monthly_chart,
     build_price_chart,
     build_risk_chart,
     page_head,
@@ -106,9 +112,9 @@ LIMITS_MARKDOWN = (
 
 
 def _draw_chart(data):
-    """Price, MA5, MA20 and volume chart (styling in stocklens.ui)."""
+    """Price, MA5, MA20 and volume chart with heavy-volume days marked."""
 
-    return build_price_chart(add_moving_averages(data, windows=(5, 20)))
+    return build_price_chart(add_moving_averages(data, windows=(5, 20)), volume_spikes(data))
 
 
 def _optional_gemini(use_gemini: bool):
@@ -214,6 +220,9 @@ def analyze(
     compare_text: str,
     question: str,
     use_gemini: bool,
+    period: str = PERIOD_ALL,
+    period_start: str = "",
+    period_end: str = "",
 ):
     """Load data (CSV or TWSE), run the tools plus Planner, Analyst and Critic.
 
@@ -221,7 +230,7 @@ def analyze(
     the pipeline panel never shows a stage as done before it is.
     Output order: pipeline, kpis, chart, plan, analysis, critique, report,
     trace, status, plain card, risk chart, compare card, compare chart,
-    report download.
+    report download, monthly chart, distribution chart.
     """
 
     keep = _no_change
@@ -243,6 +252,8 @@ def analyze(
             outputs.get("compare", keep()),
             outputs.get("compare_chart", keep()),
             outputs.get("download", keep()),
+            outputs.get("monthly", keep()),
+            outputs.get("distribution", keep()),
         )
 
     use_twse = source_mode == SOURCE_TWSE
@@ -280,15 +291,24 @@ def analyze(
             label = Path(file_path).stem
             source_name = f"CSV：{Path(file_path).name}"
             loader_name = "load_csv_data"
-        data = loaded.data
+        selection = select_period(loaded.data, period, period_start, period_end)
+        data = selection.data
+        if selection.label:
+            source_name = f"{source_name}；分析期間：{selection.label}"
         states["tool"] = StageState("active", f"{len(data)} 筆資料已讀取，正在計算指標…")
         yield frame("Python Tool 正在計算指標")
         metrics = calculate_metrics(data)
-        # Extra descriptive facts (up/down days, peak and trough) for the
-        # plain-language explanations; the headline metrics stay unchanged.
-        facts = {**metrics, **describe_price_path(data)}
+        # Extra descriptive facts (up/down days, peak and trough, months,
+        # big-move and heavy-volume days) for the plain-language explanations;
+        # the headline metrics stay unchanged.
+        path_facts = describe_price_path(data)
+        pattern_facts = describe_patterns(data)
+        facts = {**metrics, **path_facts, **pattern_facts}
+        path = price_path_series(data)
         figure = _draw_chart(data)
-        risk_figure = build_risk_chart(price_path_series(data))
+        risk_figure = build_risk_chart(path)
+        monthly_figure = build_monthly_chart(monthly_returns(data))
+        distribution_figure = build_distribution_chart(path, facts["big_move_threshold_percent"])
     except (DataSourceError, ValueError) as exc:
         states["tool"] = StageState("error", str(exc))
         yield frame("資料讀取或驗證失敗，請檢查輸入")
@@ -343,6 +363,8 @@ def analyze(
         risk=risk_figure,
         compare=render_compare_card(comparison, compare_message),
         compare_chart=build_compare_chart(comparison) if comparison else None,
+        monthly=monthly_figure,
+        distribution=distribution_figure,
     )
 
     order = ["planner", "analyst", "critic"]
@@ -398,6 +420,22 @@ def analyze(
             "name": loader_name,
             "result": load_result,
         },
+        *(
+            [
+                {
+                    "type": "tool",
+                    "name": "select_period",
+                    "arguments": {"period": period, "start": period_start, "end": period_end},
+                    "result": {
+                        "label": selection.label,
+                        "rows_before": selection.rows_before,
+                        "rows_after": selection.rows_after,
+                    },
+                }
+            ]
+            if selection.label
+            else []
+        ),
         {
             "step": 2,
             "type": "tool",
@@ -414,11 +452,12 @@ def analyze(
             "step": 4,
             "type": "tool",
             "name": "describe_price_path",
-            "result": {
-                key: value
-                for key, value in facts.items()
-                if key not in metrics and key != "comparison"
-            },
+            "result": path_facts,
+        },
+        {
+            "type": "tool",
+            "name": "describe_patterns",
+            "result": pattern_facts,
         },
         *(
             [
@@ -437,12 +476,20 @@ def analyze(
         ),
         *[{"type": "agent", **item} for item in agent_result["trace"]],
     ]
+    # Number the tool steps in the order they ran (some steps are optional).
+    step = 0
+    for item in tool_trace:
+        if item["type"] == "tool":
+            step += 1
+            item["step"] = step
     trace_json = json.loads(json.dumps(tool_trace, ensure_ascii=False, default=str))
 
     # Downloadable HTML report: same content as the page, charts included.
     figures = [
         ("價格走勢", "收盤價、5 日 / 20 日均線與成交量。", figure),
         ("漲跌與回落", "上：每天漲跌多少；下：距離之前最高點跌了多少。", risk_figure),
+        ("每個月的漲跌", "每格是一個月的漲跌幅；＊ 表示從資料第一天算起。", monthly_figure),
+        ("單日漲跌分布", "每根長條是落在該漲跌範圍的天數；超過 ±3% 的天數另外標色。", distribution_figure),
     ]
     if comparison:
         figures.append(("多檔比較", "每檔都從共同第一天的 100 元開始。", build_compare_chart(comparison)))
@@ -642,6 +689,25 @@ with gr.Blocks(
                     max_lines=1,
                     elem_id="compare-box",
                 )
+                period_box = gr.Dropdown(
+                    list(PERIOD_CHOICES),
+                    value=PERIOD_ALL,
+                    label="分析期間（從資料最後一天往回算）",
+                    elem_id="period-box",
+                )
+                with gr.Row(visible=False, elem_id="period-row") as period_row:
+                    period_start_box = gr.Textbox(
+                        label="起始日期",
+                        placeholder="例如 2026-11-01；留空＝資料第一天",
+                        max_lines=1,
+                        elem_id="period-start",
+                    )
+                    period_end_box = gr.Textbox(
+                        label="結束日期",
+                        placeholder="例如 2026-12-14；留空＝資料最後一天",
+                        max_lines=1,
+                        elem_id="period-end",
+                    )
                 question_box = gr.Textbox(
                     label="想請 Agent 分析什麼？",
                     value="請整理這段期間的報酬、波動與最大回撤，並檢查結論是否超出資料。",
@@ -702,7 +768,7 @@ with gr.Blocks(
         )
         gr.HTML(
             '<p class="sl-chart-title"><b>價格走勢</b>'
-            "<span>收盤價、5 日 / 20 日均線與成交量</span></p>",
+            "<span>收盤價、5 日 / 20 日均線與成交量；▼ 標出成交量超過平常 2 倍的爆量日</span></p>",
             apply_default_css=False,
             js_on_load=None,
         )
@@ -725,6 +791,33 @@ with gr.Blocks(
                 show_label=False,
                 elem_id="sl-risk-chart",
             )
+        with gr.Row(equal_height=False, elem_id="sl-pattern-row"):
+            with gr.Column(scale=1, min_width=320):
+                gr.HTML(
+                    '<p class="sl-chart-title"><b>每個月的漲跌</b>'
+                    "<span>綠色代表那個月收漲、紅色代表收跌；＊ 表示從資料第一天算起</span></p>",
+                    apply_default_css=False,
+                    js_on_load=None,
+                )
+                with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"]):
+                    monthly_chart = gr.Plot(
+                        label="每個月的漲跌",
+                        show_label=False,
+                        elem_id="sl-monthly-chart",
+                    )
+            with gr.Column(scale=1, min_width=320):
+                gr.HTML(
+                    '<p class="sl-chart-title"><b>單日漲跌分布</b>'
+                    "<span>每根長條是有幾天落在這個漲跌範圍；超過 ±3% 的大波動日另外標色</span></p>",
+                    apply_default_css=False,
+                    js_on_load=None,
+                )
+                with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"]):
+                    distribution_chart = gr.Plot(
+                        label="單日漲跌分布",
+                        show_label=False,
+                        elem_id="sl-distribution-chart",
+                    )
         compare_card = gr.HTML(
             render_compare_card(), elem_id="sl-compare", apply_default_css=False, js_on_load=None
         )
@@ -803,6 +896,9 @@ with gr.Blocks(
             compare_box,
             question_box,
             use_gemini_box,
+            period_box,
+            period_start_box,
+            period_end_box,
         ],
         outputs=[
             pipeline_box,
@@ -819,6 +915,8 @@ with gr.Blocks(
             compare_card,
             compare_chart,
             report_download,
+            monthly_chart,
+            distribution_chart,
         ],
         # The pipeline panel is the progress indicator; Gradio's overlay would hide it.
         show_progress="hidden",
@@ -839,6 +937,13 @@ with gr.Blocks(
     sample_button.click(
         lambda: str(SAMPLE_CSV),
         outputs=csv_file,
+    )
+
+    period_box.change(
+        lambda choice: gr.update(visible=choice == PERIOD_CUSTOM),
+        inputs=period_box,
+        outputs=period_row,
+        queue=False,
     )
 
     def _switch_source(mode: str):

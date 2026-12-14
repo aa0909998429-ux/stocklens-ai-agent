@@ -28,6 +28,8 @@ StockLens 是一個以 **Multi-Agent、Tool Use 與 Planning** 為核心的課�
 - [x] 加入投資建議文字防護與結構化報告
 - [x] 輸入上市代號向證交所抓取歷史日資料（逐月快取、限速）
 - [x] 加入 2–3 檔比較（期初 100 元）與 HTML 分析報告下載
+- [x] 選擇分析期間（最近 1／3／6 個月、今年以來或自訂日期）
+- [x] 每月漲跌熱圖、單日漲跌分布（±3% 大波動日）與爆量日標記
 
 目前版本不需要股票 API 或 Gemini Key，只要上傳 CSV 即可完成多 Agent 分析；Gemini 未設定或呼叫失敗時，會自動改用可重現的離線規則。
 
@@ -114,6 +116,10 @@ os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
 - 顯示 5 日及 20 日移動平均線
 - 用白話說明結果（例如「期初的 100 元，到期末約變成多少元」），並以量尺標示波動與回撤的本系統分級
 - 繪製「每天漲跌幅」與「距離之前最高點跌了多少」圖表
+- 可只分析其中一段期間：最近 1／3／6 個月與今年以來，都從**資料最後一天**往回算（同一份資料結果固定）；自訂日期接受 `YYYY-MM-DD`。期間內少於 5 個交易日會提示放寬範圍；比較對象也只取同一段期間
+- 每個月的漲跌（上個月最後收盤到本月最後收盤；第一個月從資料第一天算起，以 ＊ 標示）
+- 單日漲跌分布，標出漲跌超過 ±3% 的大波動日天數
+- 爆量日：成交量超過前 20 個交易日中位數 2 倍的日子（至少要有 5 天前資料才判斷），在價格圖的成交量上以 ▼ 標示。這只描述交易量，不代表之後的漲跌
 - 顯示 Planner、Analyst、Critic 的輸出模式與執行紀錄
 - Gemini/API 失敗時自動改用離線規則
 - 過濾買進、賣出、目標價及保證獲利等不適當結論
@@ -127,6 +133,10 @@ os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
 | `validate_stock_data` | 檢查欄位、日期與缺失值 |
 | `calculate_metrics` | 計算報酬率、波動度與最大回撤 |
 | `add_moving_averages` | 計算移動平均線 |
+| `select_period` | 依選擇的分析期間篩選資料 |
+| `monthly_returns` | 計算每個月的漲跌幅 |
+| `volume_spikes` | 找出成交量超過平常 2 倍的日子 |
+| `describe_patterns` | 整理每月漲跌、大波動日與爆量日的描述性事實 |
 | `draw_stock_chart` | 產生股價及成交量圖 |
 | `run_multi_agent_analysis` | 執行 Planner、Analyst、Critic |
 | `build_historical_report` | 建立含來源、期間、限制與免責聲明的報告 |
