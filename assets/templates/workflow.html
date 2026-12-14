@@ -1,7 +1,8 @@
 <!--
-  02 Workflow. A pinned stage driven by scroll progress (assets/animations.js).
-  Without JavaScript, or when pinning is unavailable, it renders as a plain list
-  (the .is-pinned class is only added by script).
+  02 Workflow. A click-through stepper (assets/animations.js): the rail buttons
+  and the previous/next buttons pick which step card is shown.
+  Without JavaScript it renders as a plain list of all five cards
+  (the .is-stepper class is only added by script).
   Order matches the real execution order in app.py: tools run first, then
   Planner -> Analyst -> Critic, then the deterministic report.
 -->
@@ -76,6 +77,10 @@
       </div>
     </div>
 
-    <p class="sl-flow__counter sl-mono" aria-hidden="true"><span class="sl-flow__now">01</span> / 05</p>
+    <div class="sl-flow__controls">
+      <button type="button" class="sl-btn sl-btn--ghost sl-btn--sm" data-step-move="-1">← 上一步</button>
+      <p class="sl-flow__counter sl-mono" aria-hidden="true"><span class="sl-flow__now">01</span> / 05</p>
+      <button type="button" class="sl-btn sl-btn--ghost sl-btn--sm" data-step-move="1">下一步 →</button>
+    </div>
   </div>
 </section>

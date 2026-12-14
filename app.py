@@ -472,7 +472,7 @@ def analyze(
     )
     states["report"] = StageState("done", "報告與執行紀錄已產生")
     yield frame(
-        "報告產生完成，往下查看分析成果與各 Agent 輸出",
+        "報告產生完成：到上方「成果」「報告」頁，或按下方按鈕查看",
         plan=agent_result["plan"],
         analysis=agent_result["analysis"],
         critique=agent_result["critique"],
