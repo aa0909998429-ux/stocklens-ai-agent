@@ -746,11 +746,17 @@ def build_distribution_chart(path: pd.DataFrame, threshold: float = 3.0) -> go.F
     return figure
 
 
-def build_price_chart(enriched: pd.DataFrame, spikes: pd.DataFrame | None = None) -> go.Figure:
+def build_price_chart(
+    enriched: pd.DataFrame,
+    spikes: pd.DataFrame | None = None,
+    ex_rights: Sequence[Mapping[str, Any]] | None = None,
+) -> go.Figure:
     """Dark price / moving-average / volume chart.
 
     ``enriched`` is the frame returned by ``add_moving_averages(data, (5, 20))``;
-    ``spikes`` (from ``stocklens.analysis.volume_spikes``) marks heavy-volume days.
+    ``spikes`` (from ``stocklens.analysis.volume_spikes``) marks heavy-volume days;
+    ``ex_rights`` (``describe_ex_rights(...)["ex_rights_events"]``) draws a dotted
+    line on each ex-rights / ex-dividend day.
     """
 
     figure = make_subplots(
@@ -867,6 +873,33 @@ def build_price_chart(enriched: pd.DataFrame, spikes: pd.DataFrame | None = None
     )
     figure.update_xaxes(**axis_style, showspikes=True, spikecolor="rgba(148,163,184,0.4)", spikethickness=1, spikedash="dot", spikemode="across")
     figure.update_yaxes(**axis_style)
+    for event in ex_rights or []:
+        day = pd.Timestamp(event["date"])
+        figure.add_shape(
+            type="line",
+            x0=day,
+            x1=day,
+            xref="x",
+            yref="paper",
+            y0=0,
+            y1=1,
+            line=dict(color=AMBER, width=1, dash="dot"),
+            opacity=0.8,
+        )
+        value = event.get("value")
+        amount = f" {value:,.2f} 元" if isinstance(value, (int, float)) and event.get("kind") == "息" else ""
+        figure.add_annotation(
+            x=day,
+            y=1,
+            xref="x",
+            yref="paper",
+            yanchor="top",
+            xanchor="left",
+            showarrow=False,
+            text=f"{escape(str(event.get('label', '除權息')))}{amount}",
+            font=dict(color=AMBER, size=11),
+            bgcolor="rgba(13, 20, 36, 0.85)",
+        )
     figure.update_yaxes(title_text="價格", title_font=dict(color=MUTED, size=11), row=1, col=1)
     figure.update_yaxes(title_text="成交量", title_font=dict(color=MUTED, size=11), row=2, col=1)
     return figure
