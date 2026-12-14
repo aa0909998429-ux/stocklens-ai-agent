@@ -11,6 +11,19 @@ import gradio as gr
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+# New free Hugging Face Spaces may be provisioned on ZeroGPU.  The platform
+# requires at least one declared GPU function before it starts the container,
+# even though StockLens itself is CPU-only.  This unused compatibility probe
+# lets the same app boot there without making local installs depend on spaces.
+try:  # pragma: no cover - available only in the Hugging Face runtime
+    import spaces
+
+    @spaces.GPU
+    def _zero_gpu_compatibility_probe() -> str:
+        return "StockLens does not require GPU acceleration."
+except ImportError:  # Local and Colab execution remain CPU-only.
+    pass
+
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
