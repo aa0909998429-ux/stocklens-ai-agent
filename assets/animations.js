@@ -20,6 +20,14 @@
   var html = document.documentElement;
   html.classList.add("js");
 
+  // Embedded in another page (the Hugging Face Space page frames the app and
+  // grows the iframe to the content height). There, layout must not depend
+  // on the viewport height, or each resize grows the page again.
+  var embedded = (function () {
+    try { return window.self !== window.top; } catch (e) { return true; }
+  })();
+  if (embedded) html.classList.add("sl-embedded");
+
   var reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   var reduced = function () { return reducedQuery.matches; };
 
@@ -95,10 +103,11 @@
     }
   }
 
-  // When the app is embedded in an iframe that grows to the page height
-  // (some hosts do this), the viewport is the whole page and pinning makes no
-  // sense; fall back to the static list.
+  // In an iframe the host may grow to the page height, so the viewport is the
+  // whole page and pinning makes no sense (and a 480svh section would feed
+  // the resize loop); fall back to the static list.
   function canPin() {
+    if (embedded) return false;
     var screenH = (window.screen && window.screen.height) || 1000;
     return window.innerHeight < screenH * 1.6 && CSS.supports("position", "sticky");
   }
