@@ -822,6 +822,11 @@ footer.sl-never {
 #twse-group > .styler, #csv-group > .styler { background: transparent !important; gap: 12px !important; }
 #twse-group .sl-hint { padding: 0 !important; }
 .sl-compare__table tbody th { min-width: 10em; }
+/* The 5-column table needs ~500px: give it the wider column, and stack below 1100px. */
+.sl-compare.is-ready { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+@media (max-width: 1100px) {
+  .sl-compare.is-ready { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 640px) {
   /* Phones: each row becomes a small labelled block instead of a clipped table. */
   .sl-compare__table thead { display: none; }

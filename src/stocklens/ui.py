@@ -58,11 +58,9 @@ def read_asset(relative_path: str) -> str:
 
 
 # Gradio's own defaults include rules such as ``.gradio-container-X h2 {font-size: inherit}``
-# (specificity 0,1,1), which beat a plain ``.sl-h2``.  A local ``python app.py`` adds a
-# prefixed copy of the custom CSS (``.gradio-container.gradio-container-X .contain ...``)
-# so ours wins, but a Hugging Face Space does not, and the page there lost its type scale.
-# We therefore ship that scoped copy ourselves; the doubled class keeps the same 0,3,0
-# weight without naming a Gradio version.
+# (specificity 0,1,1), which beat a plain ``.sl-h2``.  The stylesheet is shipped in
+# <head> (see app.py), untouched by Gradio, together with this scoped copy so ours wins;
+# the doubled class gives the 0,3,0 prefix weight without naming a Gradio version.
 CSS_SCOPE = ".gradio-container.gradio-container .contain"
 _SCOPED_AT_RULES = ("@media", "@supports", "@container", "@layer")
 

@@ -277,3 +277,8 @@ def test_app_css_contains_scoped_copy_of_every_stylesheet_rule():
     assert out.count(CSS_SCOPE) > 100
     assert f"{CSS_SCOPE} .sl-h2" in out
     assert out.count("{") == out.count("}")
+
+def test_stylesheet_ships_in_head_not_through_gradio_css(app_module):
+    head = app_module.APP_HEAD
+    assert head.count("<style>") == 1 and "</style>" not in app_module.APP_CSS
+    assert ".sl-h2" in head and "@media (max-width: 1100px)" in head
