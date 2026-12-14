@@ -199,7 +199,12 @@ def plain_points(metrics: Mapping[str, Any]) -> list[str]:
                 "爆量只代表那天交易特別多，不代表之後會漲或跌。"
             )
 
-    # 8. How much to trust these numbers
+    # 8. Ex-rights / ex-dividend days (raw TWSE prices are not adjusted)
+    ex_line = _ex_rights_point(metrics)
+    if ex_line:
+        points.append(ex_line)
+
+    # 9. How much to trust these numbers
     if days is not None and days < SHORT_SAMPLE_DAYS:
         points.append(
             f"**要注意**：資料只有 {int(days)} 個交易日，樣本很短。"
@@ -207,6 +212,46 @@ def plain_points(metrics: Mapping[str, Any]) -> list[str]:
         )
     points.append("**記得**：以上都是描述過去的資料，不能用來推論之後會漲或跌。")
     return points
+
+
+def _change(value: float, digits: int = 1) -> str:
+    return f"{'漲' if value > 0 else '跌' if value < 0 else '持平'} {_pct(value, digits)}"
+
+
+def _ex_rights_point(metrics: Mapping[str, Any]) -> str | None:
+    checked = metrics.get("ex_rights_checked")
+    if checked is None:
+        return None
+    if checked is False:
+        note = metrics.get("ex_rights_note") or "無法取得除權息資料"
+        return (
+            f"**除權息**：{note}。如果價格沒有還原除權息、而這段期間又有配息，"
+            "配息當天的「下跌」有一部分其實是發給股東的錢，報酬和回撤會看起來比實際差。"
+        )
+    events = metrics.get("ex_rights_events") or []
+    if not events:
+        return "**除權息**：這段期間沒有除權息，價格不需要還原。"
+    details = []
+    for event in events:
+        value = event.get("value")
+        amount = f"每股 {value:,.2f} 元，" if isinstance(value, (int, float)) and event.get("kind") == "息" else ""
+        details.append(
+            f"{_date(event.get('date'))} {event.get('label', '除權息')}"
+            f"（{amount}參考價從 {event['prev_close']:,.2f} 調成 {event['reference_price']:,.2f}，"
+            f"{_signed(event['reference_change_percent'])}）"
+        )
+    line = (
+        f"**除權息**：這段期間有 {len(events)} 次：{'；'.join(details)}。"
+        "證交所的收盤價沒有把配發出去的錢加回去，所以這幾天的下跌有一部分是發給股東的錢。"
+    )
+    period, adjusted_period = _num(metrics, "period_return_percent"), _num(metrics, "adjusted_period_return_percent")
+    drawdown, adjusted_drawdown = _num(metrics, "max_drawdown_percent"), _num(metrics, "adjusted_max_drawdown_percent")
+    if None not in (period, adjusted_period, drawdown, adjusted_drawdown):
+        line += (
+            f"把它加回去計算（還原權息）後，整段{_change(adjusted_period)}（未還原：{_change(period)}），"
+            f"最大回撤 {_pct(adjusted_drawdown)}（未還原：{_pct(drawdown)}）。"
+        )
+    return line
 
 
 def plain_plan(question: str) -> str:
@@ -221,7 +266,8 @@ def plain_plan(question: str) -> str:
             "1. **整段期間是漲還是跌？** 比較第一天和最後一天的收盤價。",
             "2. **平常每天晃多大？** 看每日漲跌的波動度，並換算成一年。",
             "3. **最慘的時候跌多深？** 找出從高點往下跌最多的一段（最大回撤）。",
-            "4. **有哪些特別的月份和日子？** 每個月的漲跌、單日漲跌超過 ±3% 的天數、成交量特別大的日子。",
+            "4. **有哪些特別的月份和日子？** 每個月的漲跌、單日漲跌超過 ±3% 的天數、成交量特別大的日子，"
+            "以及除權息（配息造成的「帳面下跌」）。",
             "5. **有沒有說過頭？** 交給 Critic 檢查：只描述過去、不猜未來、不給買賣建議。",
         )
     )

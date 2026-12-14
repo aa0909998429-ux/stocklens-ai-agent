@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 import importlib
 import sys
 from pathlib import Path
@@ -150,8 +151,12 @@ def test_analyze_csv_streams_real_stages(app_module, tmp_path, monkeypatch):
     assert any(hasattr(frame[14], "data") and hasattr(frame[15], "data") for frame in frames)
     assert any(item.get("name") == "describe_patterns" for item in trace)
     assert "select_period" not in [item.get("name") for item in trace]
-    assert [item["step"] for item in trace if item["type"] == "tool"] == list(range(1, 6))
+    assert [item["step"] for item in trace if item["type"] == "tool"] == list(range(1, 7))
     assert "**每個月**" in report and "**大波動日**" in report
+    # The sample CSV carries no symbol, so ex-rights are explained, not looked up.
+    ex_step = next(item for item in trace if item.get("name") == "fetch_ex_rights")
+    assert ex_step["result"] == {"skipped": "unknown symbol"}
+    assert "無法自動檢查除權息" in report
     assert download["interactive"] is True and download["value"].endswith(".html")
     exported = Path(download["value"]).read_text(encoding="utf-8")
     assert exported.count("<!DOCTYPE html>") == 1
@@ -193,12 +198,40 @@ def test_analyze_csv_requires_file(app_module):
         list(app_module.analyze_csv(None, "q", False))
 
 
-def _fake_twse_loader(closes_by_symbol):
-    """A json_loader returning one month of STOCK_DAY data per (symbol, month)."""
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Fail any test that would reach TWSE: every loader must be a fake."""
+
+    from stocklens import ex_rights, twse_history
+
+    calls = []
+
+    def blocked(url, _timeout):
+        calls.append(url)
+        raise RuntimeError("network disabled in tests")
+
+    monkeypatch.setattr(ex_rights, "_default_json_loader", blocked)
+    monkeypatch.setattr(twse_history, "_default_json_loader", blocked)
+    yield
+    assert not calls, f"tests must not reach the network: {calls}"
+
+
+EX_RIGHTS_FIELDS = [
+    "資料日期", "股票代號", "股票名稱", "除權息前收盤價", "除權息參考價", "權值+息值", "權/息",
+    "漲停價格", "跌停價格", "開盤競價基準", "減除股利參考價", "詳細資料",
+    "最近一次申報資料 季別/日期", "最近一次申報每股 (單位)淨值", "最近一次申報每股 (單位)盈餘",
+]
+
+
+def _fake_twse_loader(closes_by_symbol, ex_rows=None):
+    """A json_loader returning one month of STOCK_DAY data per (symbol, month),
+    and the given rows for any TWT49U (ex-rights) request."""
 
     def loader(url, _timeout):
         from urllib.parse import parse_qs, urlparse
 
+        if "exRight" in url:
+            return {"stat": "OK", "fields": EX_RIGHTS_FIELDS, "data": list(ex_rows or [])}
         query = parse_qs(urlparse(url).query)
         symbol, month = query["stockNo"][0], query["date"][0][:6]
         closes = closes_by_symbol.get(symbol, {}).get(month)
@@ -224,11 +257,16 @@ def test_analyze_twse_mode_with_comparison(app_module, tmp_path, monkeypatch):
 
     monkeypatch.setattr(app_module, "ROOT", tmp_path)
     monkeypatch.setattr(twse_history, "MIN_INTERVAL", 0)
+    from stocklens import ex_rights
+
+    # 00894 goes ex-dividend on 11/03: previous close 41, reference price 39.5.
+    ex_row = ["115年11月03日", "00894", "測試證券", "41.00", "39.50", "1.500000", "息", "", "", "", "", "", "", "", ""]
     loader = _fake_twse_loader(
         {
             "00894": {"202611": [40, 41, 39, 42, 43]},
             "0050": {"202611": [100, 101, 102, 101, 103]},
-        }
+        },
+        ex_rows=[ex_row],
     )
     real_iter = twse_history.iter_twse_history
     monkeypatch.setattr(
@@ -236,14 +274,27 @@ def test_analyze_twse_mode_with_comparison(app_module, tmp_path, monkeypatch):
         "iter_twse_history",
         lambda *args, **kwargs: real_iter(*args, json_loader=loader, **kwargs),
     )
+    real_ex = ex_rights.iter_ex_rights
+    monkeypatch.setattr(
+        app_module,
+        "iter_ex_rights",
+        lambda *args, **kwargs: real_ex(*args, json_loader=loader, today=date(2026, 12, 14), **kwargs),
+    )
     frames = list(
         app_module.analyze(app_module.SOURCE_TWSE, None, "00894", "2026-11", "2026-11", "0050", "比較", False)
     )
     assert any("向證交所下載 00894 2026-11" in frame[0] for frame in frames)
+    assert any("除權息 2026-11" in frame[0] for frame in frames)
     last = frames[-1]
     report, trace, compare, download = last[6], last[7], last[11], last[13]
     assert "00894 測試證券" in report and "## 多檔比較" in report
     assert trace[0]["name"] == "fetch_twse_history"
+    ex_step = next(item for item in trace if item.get("name") == "fetch_ex_rights")
+    assert [event["date"] for event in ex_step["result"]["ex_rights_events"]] == ["2026-11-03"]
+    assert "**除權息**：這段期間有 1 次" in report and "還原權息" in report
+    # 40 -> 43 raw is +7.5%; adjusted, the first close becomes 40 * 39.5 / 41.
+    assert ex_step["result"]["adjusted_period_return_percent"] == pytest.approx((43 / (40 * 39.5 / 41) - 1) * 100, abs=1e-3)
+    assert any(getattr(frame[2], "layout", None) is not None and frame[2].layout.shapes for frame in frames)
     assert any(item.get("name") == "compare_series" for item in trace)
     compare_html = next(str(frame[11]) for frame in frames if "sl-compare is-ready" in str(frame[11]))
     assert "0050 測試證券" in compare_html

@@ -56,6 +56,7 @@ from stocklens.analysis import (
 from stocklens.data_sources import DataSourceError, load_csv_data
 from stocklens.gemini import GeminiConfigurationError, create_gemini_llm
 from stocklens.compare import MAX_SERIES, compare_series, comparison_points
+from stocklens.ex_rights import describe_ex_rights, iter_ex_rights, symbol_from_filename
 from stocklens.periods import PERIOD_ALL, PERIOD_CHOICES, PERIOD_CUSTOM, select_period
 from stocklens.plain_language import plain_points
 from stocklens.report_export import build_report_html, write_report_file
@@ -92,6 +93,7 @@ LIMITATIONS = [
     "輸入檔案可能是延遲、節錄或合成資料，請以畫面標示期間為準。",
     "AI 只解讀 Python 工具算出的歷史指標，重要數值以工具結果為準。",
     "未納入交易成本、稅費、流動性、公司基本面與即時新聞。",
+    "價格為未還原除權息的成交價；除權息的影響與還原後數字另列在「白話重點」。",
 ]
 
 EMPTY_AGENT_TEXT = "_尚未執行分析。完成後，這裡會顯示此 Agent 的實際輸出。_"
@@ -111,10 +113,18 @@ LIMITS_MARKDOWN = (
 )
 
 
-def _draw_chart(data):
-    """Price, MA5, MA20 and volume chart with heavy-volume days marked."""
+def _draw_chart(data, ex_rights=None):
+    """Price, MA5, MA20 and volume chart with heavy-volume and ex-rights days marked."""
 
-    return build_price_chart(add_moving_averages(data, windows=(5, 20)), volume_spikes(data))
+    return build_price_chart(
+        add_moving_averages(data, windows=(5, 20)), volume_spikes(data), ex_rights
+    )
+
+
+NO_SYMBOL_NOTE = (
+    "這份 CSV 沒有標示股票代號，無法自動檢查除權息"
+    "（改用「輸入證交所代號」，或上傳檔名為 STOCK_DAY_代號_年月.csv 的證交所下載檔即可自動檢查）"
+)
 
 
 def _optional_gemini(use_gemini: bool):
@@ -314,6 +324,35 @@ def analyze(
         yield frame("資料讀取或驗證失敗，請檢查輸入")
         raise gr.Error(str(exc)) from exc
 
+    # Ex-rights / ex-dividend days: TWSE prices are not adjusted, so the payout
+    # shows up as a fall.  Look the days up (one cached request per month for
+    # all securities); a failure is explained in the plain-language card and
+    # never stops the analysis.
+    ex_symbol = loaded.symbol if use_twse else symbol_from_filename(file_path)
+    ex_trace: dict = {"type": "tool", "name": "fetch_ex_rights", "arguments": {"symbol": ex_symbol}}
+    if ex_symbol is None:
+        facts.update(ex_rights_checked=False, ex_rights_note=NO_SYMBOL_NOTE)
+        ex_trace["result"] = {"skipped": "unknown symbol"}
+    else:
+        try:
+            events = []
+            for item in iter_ex_rights(
+                [ex_symbol], data["Date"].iloc[0].date(), data["Date"].iloc[-1].date(), cache_dir=cache_dir
+            ):
+                if isinstance(item, FetchProgress):
+                    states["tool"] = StageState("active", _fetch_progress_text(item))
+                    yield frame("Python Tool 正在讀取除權息資料")
+                else:
+                    events = item.get(ex_symbol, [])
+            ex_facts = describe_ex_rights(data, events)
+            facts.update(ex_facts)
+            ex_trace["result"] = ex_facts
+            if ex_facts["ex_rights_events"]:
+                figure = _draw_chart(data, ex_facts["ex_rights_events"])
+        except (DataSourceError, ValueError) as exc:
+            facts.update(ex_rights_checked=False, ex_rights_note=f"除權息資料無法取得：{exc}")
+            ex_trace["error"] = str(exc)
+
     # Comparison: a failure here is reported in the comparison card and does
     # not stop the main analysis.
     comparison = None
@@ -459,6 +498,7 @@ def analyze(
             "name": "describe_patterns",
             "result": pattern_facts,
         },
+        ex_trace,
         *(
             [
                 {
