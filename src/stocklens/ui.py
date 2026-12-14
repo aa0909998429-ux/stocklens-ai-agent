@@ -14,12 +14,23 @@ from dataclasses import dataclass
 from functools import lru_cache
 from html import escape
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+
+from stocklens.compare import comparison_points
+from stocklens.plain_language import (
+    BAND_NOTE,
+    DRAWDOWN_BANDS,
+    VOLATILITY_BANDS,
+    band,
+    band_position,
+    plain_points,
+)
 
 ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets"
 
@@ -81,7 +92,7 @@ def section_heading(index: str, title: str, lede: str, anchor: str | None = None
 # --------------------------------------------------------------------------- #
 
 PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (
-    ("tool", "Python Tool", "驗證 CSV 並計算指標"),
+    ("tool", "Python Tool", "讀取資料並計算指標"),
     ("planner", "Planner", "建立分析計畫"),
     ("analyst", "Analyst", "解讀工具數據"),
     ("critic", "Critic", "檢查結論"),
@@ -116,7 +127,7 @@ class StageState:
 
 def render_pipeline(
     states: Mapping[str, StageState] | None = None,
-    headline: str = "尚未開始：上傳 CSV 或載入範例資料後，按下「開始多 Agent 分析」。",
+    headline: str = "尚未開始：準備好資料（CSV、範例或證交所代號）後，按下「開始多 Agent 分析」。",
 ) -> str:
     """Render the five-stage status list shown beside the inputs.
 
@@ -208,7 +219,7 @@ def render_kpis(
 
     if empty:
         period = "—"
-        period_sub = "上傳資料後顯示"
+        period_sub = "完成分析後顯示"
         return_sub = "期初 → 期末收盤"
     else:
         period = f'{escape(str(m.get("start_date", "—")))}<i>→</i>{escape(str(m.get("end_date", "—")))}'
@@ -258,15 +269,265 @@ def render_kpis(
     note = (
         '<p class="sl-kpi-note">尚無資料。完成分析後，這裡會顯示 Python 工具實際算出的歷史指標。</p>'
         if empty
-        else '<p class="sl-kpi-note">以上數值由 <code>calculate_metrics</code> 計算，只描述上傳的歷史資料。</p>'
+        else '<p class="sl-kpi-note">以上數值由 <code>calculate_metrics</code> 計算，只描述你提供的歷史資料。</p>'
     )
     state = "is-empty" if empty else "is-ready"
     return f'<div class="sl-kpis {state}">{"".join(cards)}</div>{note}'
 
 
 # --------------------------------------------------------------------------- #
+# Plain-language card
+# --------------------------------------------------------------------------- #
+
+
+def _bold_md(text: str) -> str:
+    """Escape, then turn **x** into <b>x</b> (the only markup plain_points uses)."""
+
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(text))
+
+
+def _meter(title: str, value: float | None, bands, caption: str) -> str:
+    """A four-segment scale with a marker at the value (no marker when empty)."""
+
+    labels = "".join(f"<span>{escape(label)}</span>" for _upper, label in bands)
+    if value is None:
+        marker, reading = "", "—"
+    else:
+        position = band_position(value, bands) * 100
+        marker = f'<i class="sl-meter__mark" style="left:{position:.1f}%"></i>'
+        reading = f"{abs(value):.1f}% · {escape(band(value, bands) or '')}"
+    return (
+        '<div class="sl-meter">'
+        f'<p class="sl-meter__head"><b>{escape(title)}</b><span class="sl-mono">{reading}</span></p>'
+        f'<div class="sl-meter__bar" aria-hidden="true">{marker}</div>'
+        f'<div class="sl-meter__labels" aria-hidden="true">{labels}</div>'
+        f'<p class="sl-meter__caption">{escape(caption)}</p>'
+        "</div>"
+    )
+
+
+def render_plain_card(facts: Mapping[str, Any] | None = None) -> str:
+    """「白話重點」: bullets plus two level meters, from computed values only.
+
+    ``facts`` is ``calculate_metrics`` merged with ``describe_price_path``.
+    """
+
+    if not facts:
+        return (
+            '<div class="sl-plain is-empty"><p class="sl-plain__title">白話重點</p>'
+            '<p class="sl-plain__empty">完成分析後，這裡會用一般人看得懂的話，'
+            "說明這段期間漲跌多少、平常晃多大、最慘時跌多深。</p></div>"
+        )
+    points = "".join(f"<li>{_bold_md(point)}</li>" for point in plain_points(facts))
+    annual = facts.get("annualized_historical_volatility_percent")
+    drawdown = facts.get("max_drawdown_percent")
+    meters = _meter(
+        "平常晃多大（年化波動度）",
+        float(annual) if annual is not None else None,
+        VOLATILITY_BANDS,
+        "每天漲跌幅度的大小，換算成一年。",
+    ) + _meter(
+        "最慘時跌多深（最大回撤）",
+        float(drawdown) if drawdown is not None else None,
+        DRAWDOWN_BANDS,
+        "從之前最高點往下跌最多的幅度。",
+    )
+    return (
+        '<div class="sl-plain is-ready">'
+        '<div class="sl-plain__text"><p class="sl-plain__title">白話重點</p>'
+        f'<ul class="sl-plain__list">{points}</ul></div>'
+        f'<div class="sl-plain__meters">{meters}'
+        f'<p class="sl-plain__note">{escape(BAND_NOTE)}</p></div>'
+        "</div>"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Comparison
+# --------------------------------------------------------------------------- #
+
+SERIES_COLORS = (TEAL, BLUE, VIOLET)
+
+
+def render_compare_card(comparison: Any | None = None, message: str | None = None) -> str:
+    """Comparison table plus plain sentences; ``message`` explains an empty state."""
+
+    if comparison is None:
+        text = message or (
+            "在工作區的「比較對象」填入 1–2 個上市代號（例如 0050），"
+            "這裡會把它們和主要資料放在一起，從同一個「期初 100 元」開始比較。"
+        )
+        return (
+            '<div class="sl-plain sl-compare is-empty"><p class="sl-plain__title">多檔比較</p>'
+            f'<p class="sl-plain__empty">{escape(text)}</p></div>'
+        )
+    rows = []
+    for index, label in enumerate(comparison.labels):
+        m = comparison.metrics[label]
+        change = float(m["period_return_percent"])
+        trend = "up" if change >= 0 else "down"
+        color = SERIES_COLORS[index % len(SERIES_COLORS)]
+        annual = float(m["annualized_historical_volatility_percent"])
+        rows.append(
+            "<tr>"
+            f'<th scope="row"><i class="sl-swatch" style="background:{color}"></i>{escape(label)}</th>'
+            f'<td class="sl-mono" data-label="期初 100 元變成">{100 + change:,.1f} 元</td>'
+            f'<td class="sl-mono is-{trend}" data-label="期間漲跌">{change:+.2f}%</td>'
+            f'<td class="sl-mono" data-label="年化波動">{annual:.1f}%<small>{escape(band(annual) or "")}</small></td>'
+            f'<td class="sl-mono is-down" data-label="最大回撤">{float(m["max_drawdown_percent"]):.2f}%</td>'
+            "</tr>"
+        )
+    points = "".join(f"<li>{_bold_md(point)}</li>" for point in comparison_points(comparison))
+    return (
+        '<div class="sl-plain sl-compare is-ready">'
+        '<div class="sl-plain__text"><p class="sl-plain__title">多檔比較</p>'
+        f'<ul class="sl-plain__list">{points}</ul></div>'
+        '<div class="sl-compare__table"><table>'
+        "<thead><tr><th>標的</th><th>期初 100 元變成</th><th>期間漲跌</th>"
+        "<th>年化波動</th><th>最大回撤</th></tr></thead>"
+        f'<tbody>{"".join(rows)}</tbody></table>'
+        f'<p class="sl-plain__note">{escape(BAND_NOTE)}</p></div>'
+        "</div>"
+    )
+
+
+def build_compare_chart(comparison: Any) -> go.Figure:
+    """Each series rescaled to 100 on the first shared date."""
+
+    figure = go.Figure()
+    data = comparison.normalized
+    for index, label in enumerate(comparison.labels):
+        figure.add_trace(
+            go.Scatter(
+                x=data["Date"],
+                y=data[label],
+                name=label,
+                mode="lines",
+                line=dict(color=SERIES_COLORS[index % len(SERIES_COLORS)], width=2.2 if index == 0 else 1.8),
+                hovertemplate="%{y:,.1f} 元<extra>" + escape(label) + "</extra>",
+            )
+        )
+    figure.add_hline(
+        y=100,
+        line=dict(color="rgba(148,163,184,0.45)", width=1, dash="dot"),
+        annotation_text="期初 100 元",
+        annotation_position="top right",
+        annotation_font=dict(color=MUTED, size=11),
+    )
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter, 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif", color=TEXT, size=12),
+        hovermode="x unified",
+        hoverlabel=dict(bgcolor="#0d1424", bordercolor="rgba(148, 163, 184, 0.35)", font=dict(color=TEXT, size=12)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, font=dict(color=MUTED, size=12)),
+        height=420,
+        margin=dict(l=8, r=8, t=36, b=8),
+    )
+    axis_style = dict(gridcolor=GRID, zeroline=False, linecolor="rgba(148, 163, 184, 0.2)", tickfont=dict(color=MUTED, size=11), automargin=True)
+    figure.update_xaxes(**axis_style)
+    figure.update_yaxes(**axis_style, ticksuffix=" 元")
+    return figure
+
+
+# --------------------------------------------------------------------------- #
 # Chart
 # --------------------------------------------------------------------------- #
+
+
+def build_risk_chart(path: pd.DataFrame) -> go.Figure:
+    """「每天漲跌」 bars over 「距離高點跌了多少」 area.
+
+    ``path`` is the frame from ``stocklens.analysis.price_path_series``.
+    """
+
+    figure = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.14,
+        row_heights=[0.5, 0.5],
+        subplot_titles=("每天漲跌多少（%）", "距離之前最高點跌了多少（%）"),
+    )
+    returns = path["DailyReturnPct"]
+    figure.add_trace(
+        go.Bar(
+            x=path["Date"],
+            y=returns,
+            name="單日漲跌",
+            marker=dict(
+                color=[
+                    "rgba(45, 212, 191, 0.75)" if (value or 0) >= 0 else "rgba(244, 113, 133, 0.75)"
+                    for value in returns.fillna(0)
+                ],
+                line=dict(width=0),
+            ),
+            hovertemplate="%{y:+.2f}%<extra>單日漲跌</extra>",
+        ),
+        row=1,
+        col=1,
+    )
+    figure.add_trace(
+        go.Scatter(
+            x=path["Date"],
+            y=path["DrawdownPct"],
+            name="距離高點",
+            mode="lines",
+            line=dict(color=ROSE, width=1.8),
+            fill="tozeroy",
+            fillcolor="rgba(244, 113, 133, 0.16)",
+            hovertemplate="%{y:.2f}%<extra>距離高點</extra>",
+        ),
+        row=2,
+        col=1,
+    )
+    deepest = path["DrawdownPct"].idxmin()
+    if path["DrawdownPct"].loc[deepest] < 0:
+        figure.add_annotation(
+            x=path["Date"].loc[deepest],
+            y=path["DrawdownPct"].loc[deepest],
+            text=f"最深 {path['DrawdownPct'].loc[deepest]:.1f}%",
+            showarrow=True,
+            arrowhead=0,
+            arrowcolor=MUTED,
+            ax=0,
+            ay=-28,
+            font=dict(color=TEXT, size=12),
+            bgcolor="#0d1424",
+            bordercolor="rgba(148, 163, 184, 0.35)",
+            row=2,
+            col=1,
+        )
+    figure.add_hline(y=0, line=dict(color="rgba(148,163,184,0.35)", width=1), row=1, col=1)
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(
+            family="Inter, 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif",
+            color=TEXT,
+            size=12,
+        ),
+        showlegend=False,
+        hovermode="x unified",
+        hoverlabel=dict(bgcolor="#0d1424", bordercolor="rgba(148, 163, 184, 0.35)", font=dict(color=TEXT, size=12)),
+        height=460,
+        margin=dict(l=8, r=8, t=36, b=8),
+        bargap=0.25,
+    )
+    figure.update_annotations(font=dict(color=MUTED, size=12), selector=dict(text="每天漲跌多少（%）"))
+    figure.update_annotations(font=dict(color=MUTED, size=12), selector=dict(text="距離之前最高點跌了多少（%）"))
+    axis_style = dict(
+        gridcolor=GRID,
+        zeroline=False,
+        linecolor="rgba(148, 163, 184, 0.2)",
+        tickfont=dict(color=MUTED, size=11),
+        automargin=True,
+    )
+    figure.update_xaxes(**axis_style)
+    figure.update_yaxes(**axis_style, ticksuffix="%")
+    return figure
 
 
 def build_price_chart(enriched: pd.DataFrame) -> go.Figure:
@@ -383,10 +644,14 @@ __all__ = [
     "AGENT_MODE_LABELS",
     "PIPELINE_STAGES",
     "StageState",
+    "build_compare_chart",
     "build_price_chart",
+    "build_risk_chart",
+    "render_compare_card",
     "page_head",
     "read_asset",
     "render_kpis",
+    "render_plain_card",
     "render_pipeline",
     "render_template",
     "section_heading",

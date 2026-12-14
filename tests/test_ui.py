@@ -88,6 +88,28 @@ def test_chart_has_four_traces():
     assert figure.layout.hovermode == "x unified"
 
 
+def test_risk_chart_marks_deepest_drawdown():
+    from stocklens.analysis import price_path_series
+    from stocklens.ui import build_risk_chart
+
+    figure = build_risk_chart(price_path_series(load_stock_csv(SAMPLE)))
+    assert [trace.name for trace in figure.data] == ["單日漲跌", "距離高點"]
+    assert any("最深" in (note.text or "") for note in figure.layout.annotations)
+
+
+def test_plain_card_empty_and_ready():
+    from stocklens.analysis import calculate_metrics, describe_price_path
+    from stocklens.ui import render_plain_card
+
+    empty = render_plain_card()
+    assert "is-empty" in empty and "%" not in empty
+    data = load_stock_csv(SAMPLE)
+    ready = render_plain_card({**calculate_metrics(data), **describe_price_path(data)})
+    assert ready.count("sl-meter__mark") == 2
+    assert "<b>整段漲跌</b>" in ready
+    assert "**" not in ready
+
+
 @pytest.fixture(scope="module")
 def app_module():
     sys.path.insert(0, str(ROOT))
@@ -105,15 +127,23 @@ def test_analyze_csv_streams_real_stages(app_module, tmp_path, monkeypatch):
     first, last = frames[0][0], frames[-1][0]
     assert "is-active" in first and "Python Tool" in first
     assert last.count("is-done") == 5
-    plan, analysis, critique, report, trace, status = frames[-1][3:]
+    plan, analysis, critique, report, trace, status, plain, risk, compare, compare_chart, download = frames[-1][3:]
+    assert download["interactive"] is True and download["value"].endswith(".html")
+    assert Path(download["value"]).read_text(encoding="utf-8").count("<!DOCTYPE html>") == 1
     assert plan and analysis and critique
     assert "StockLens 歷史資料分析報告" in report
-    assert [item["name"] for item in trace[:3]] == [
+    assert "## 白話重點" in report
+    assert "期初的 100 元" in report
+    assert [item["name"] for item in trace[:4]] == [
         "load_csv_data",
         "calculate_metrics",
         "add_moving_averages",
+        "describe_price_path",
     ]
     assert "離線規則" in status
+    # The plain card and risk chart arrive with the first metrics frame.
+    assert any("sl-plain is-ready" in str(frame[9]) for frame in frames)
+    assert any(hasattr(frame[10], "data") for frame in frames)
 
 
 def test_analyze_csv_marks_tool_failed_on_bad_csv(app_module, tmp_path, monkeypatch):
@@ -135,3 +165,86 @@ def test_analyze_csv_requires_file(app_module):
 
     with pytest.raises(gr.Error):
         list(app_module.analyze_csv(None, "q", False))
+
+
+def _fake_twse_loader(closes_by_symbol):
+    """A json_loader returning one month of STOCK_DAY data per (symbol, month)."""
+
+    def loader(url, _timeout):
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(url).query)
+        symbol, month = query["stockNo"][0], query["date"][0][:6]
+        closes = closes_by_symbol.get(symbol, {}).get(month)
+        if closes is None:
+            return {"stat": "很抱歉，沒有符合條件的資料!", "total": 0}
+        roc_year = int(month[:4]) - 1911
+        rows = [
+            [f"{roc_year}/{month[4:]}/{day + 1:02d}", "1,000", "1,000", f"{c}", f"{c + 1}", f"{c - 1}", f"{c}", "+0", "10", ""]
+            for day, c in enumerate(closes)
+        ]
+        return {
+            "stat": "OK",
+            "title": f"{roc_year}年{month[4:]}月 {symbol} 測試證券   各日成交資訊",
+            "fields": ["日期", "成交股數", "成交金額", "開盤價", "最高價", "最低價", "收盤價", "漲跌價差", "成交筆數", "註記"],
+            "data": rows,
+        }
+
+    return loader
+
+
+def test_analyze_twse_mode_with_comparison(app_module, tmp_path, monkeypatch):
+    from stocklens import twse_history
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    monkeypatch.setattr(twse_history, "MIN_INTERVAL", 0)
+    loader = _fake_twse_loader(
+        {
+            "00894": {"202611": [40, 41, 39, 42, 43]},
+            "0050": {"202611": [100, 101, 102, 101, 103]},
+        }
+    )
+    real_iter = twse_history.iter_twse_history
+    monkeypatch.setattr(
+        app_module,
+        "iter_twse_history",
+        lambda *args, **kwargs: real_iter(*args, json_loader=loader, **kwargs),
+    )
+    frames = list(
+        app_module.analyze(app_module.SOURCE_TWSE, None, "00894", "2026-11", "2026-11", "0050", "比較", False)
+    )
+    assert any("向證交所下載 00894 2026-11" in frame[0] for frame in frames)
+    last = frames[-1]
+    report, trace, compare, download = last[6], last[7], last[11], last[13]
+    assert "00894 測試證券" in report and "## 多檔比較" in report
+    assert trace[0]["name"] == "fetch_twse_history"
+    assert any(item.get("name") == "compare_series" for item in trace)
+    compare_html = next(str(frame[11]) for frame in frames if "sl-compare is-ready" in str(frame[11]))
+    assert "0050 測試證券" in compare_html
+    assert download["interactive"] is True
+
+
+def test_analyze_comparison_failure_does_not_stop_main_run(app_module, tmp_path, monkeypatch):
+    from stocklens import twse_history
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    monkeypatch.setattr(twse_history, "MIN_INTERVAL", 0)
+    loader = _fake_twse_loader({})  # every comparison month: no data
+    real_iter = twse_history.iter_twse_history
+    monkeypatch.setattr(
+        app_module,
+        "iter_twse_history",
+        lambda *args, **kwargs: real_iter(*args, json_loader=loader, **kwargs),
+    )
+    frames = list(app_module.analyze(app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "0050", "q", False))
+    assert frames[-1][0].count("is-done") == 5
+    assert any("比較資料無法取得" in str(frame[11]) for frame in frames)
+
+
+def test_analyze_rejects_bad_compare_symbols(app_module):
+    import gradio as gr
+
+    with pytest.raises(gr.Error, match="最多"):
+        list(app_module.analyze(app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "0050, 2330, 2317", "q", False))
+    with pytest.raises(gr.Error, match="代號"):
+        list(app_module.analyze(app_module.SOURCE_TWSE, None, "", "2026-11", "2026-11", "", "q", False))

@@ -1423,6 +1423,7 @@ dependencies = [
     { name = "google-genai", version = "2.33.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "google-genai", version = "3.9.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "gradio" },
+    { name = "markdown-it-py" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pandas" },
@@ -1438,6 +1439,7 @@ test = [
 requires-dist = [
     { name = "google-genai", specifier = ">=1,<4" },
     { name = "gradio", specifier = ">=5,<7" },
+    { name = "markdown-it-py", specifier = ">=3,<5" },
     { name = "numpy", specifier = ">=2,<2.4" },
     { name = "pandas", specifier = ">=2,<3" },
     { name = "plotly", specifier = ">=6,<7" },

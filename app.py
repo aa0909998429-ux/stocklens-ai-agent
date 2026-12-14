@@ -18,8 +18,10 @@ import inspect
 import json
 import os
 import queue
+import re
 import sys
 import threading
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -42,18 +44,37 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from stocklens.agents import run_multi_agent_analysis
-from stocklens.analysis import add_moving_averages, calculate_metrics
+from stocklens.analysis import (
+    add_moving_averages,
+    calculate_metrics,
+    describe_price_path,
+    price_path_series,
+)
 from stocklens.data_sources import DataSourceError, load_csv_data
 from stocklens.gemini import GeminiConfigurationError, create_gemini_llm
+from stocklens.compare import MAX_SERIES, compare_series, comparison_points
+from stocklens.plain_language import plain_points
+from stocklens.report_export import build_report_html, write_report_file
 from stocklens.reporting import build_historical_report
+from stocklens.twse_history import (
+    MAX_MONTHS,
+    FetchProgress,
+    iter_twse_history,
+    months_covering,
+    normalize_symbol,
+)
 from stocklens.ui import (
     AGENT_MODE_LABELS,
     StageState,
+    build_compare_chart,
     build_price_chart,
+    build_risk_chart,
     page_head,
     read_asset,
+    render_compare_card,
     render_kpis,
     render_pipeline,
+    render_plain_card,
     render_template,
     section_heading,
 )
@@ -150,17 +171,56 @@ def _no_change():
     return gr.update()
 
 
-def analyze_csv(
+SOURCE_CSV = "上傳 CSV"
+SOURCE_TWSE = "輸入證交所代號"
+
+
+def _parse_compare_symbols(text: str | None) -> list[str]:
+    """``"0050, 006208"`` -> ``["0050", "006208"]`` (deduplicated, at most two)."""
+
+    symbols: list[str] = []
+    for part in re.split(r"[\s,，、;；]+", text or ""):
+        if part and (code := normalize_symbol(part)) not in symbols:
+            symbols.append(code)
+    if len(symbols) > MAX_SERIES - 1:
+        raise ValueError(f"比較對象最多 {MAX_SERIES - 1} 檔")
+    return symbols
+
+
+def _month_choices(today: date | None = None, count: int = 36) -> list[str]:
+    """The last ``count`` months, newest first, as ``YYYY-MM``."""
+
+    current = (today or date.today()).replace(day=1)
+    months = []
+    year, month = current.year, current.month
+    for _ in range(count):
+        months.append(f"{year:04d}-{month:02d}")
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return months
+
+
+def _fetch_progress_text(item: FetchProgress) -> str:
+    where = "讀取快取" if item.cached else "向證交所下載"
+    return f"{where} {item.symbol} {item.month}（{item.index}/{item.total}）…"
+
+
+def analyze(
+    source_mode: str,
     file_path: str | None,
+    symbol: str,
+    start_month: str,
+    end_month: str,
+    compare_text: str,
     question: str,
     use_gemini: bool,
 ):
-    """Load one CSV, run the tools plus Planner, Analyst and Critic.
+    """Load data (CSV or TWSE), run the tools plus Planner, Analyst and Critic.
 
     A generator: each ``yield`` reflects work that has actually finished, so
     the pipeline panel never shows a stage as done before it is.
     Output order: pipeline, kpis, chart, plan, analysis, critique, report,
-    trace, status.
+    trace, status, plain card, risk chart, compare card, compare chart,
+    report download.
     """
 
     keep = _no_change
@@ -177,27 +237,94 @@ def analyze_csv(
             outputs.get("report", keep()),
             outputs.get("trace", keep()),
             outputs.get("status", keep()),
+            outputs.get("plain", keep()),
+            outputs.get("risk", keep()),
+            outputs.get("compare", keep()),
+            outputs.get("compare_chart", keep()),
+            outputs.get("download", keep()),
         )
 
-    if not file_path:
+    use_twse = source_mode == SOURCE_TWSE
+    if use_twse and not str(symbol or "").strip():
+        raise gr.Error("請輸入證交所代號，例如 00894、2330、0050。")
+    if not use_twse and not file_path:
         raise gr.Error("請先上傳 CSV 檔案，或按「載入範例資料」。")
-
-    # Stage 1: Python Tool ---------------------------------------------------
-    states["tool"] = StageState("active", "正在驗證 CSV 並計算指標…")
-    yield frame("Python Tool 正在計算指標")
     try:
-        loaded = load_csv_data(file_path, cache_dir=ROOT / ".cache")
-        data = loaded.data
-        metrics = calculate_metrics(data)
-        figure = _draw_chart(data)
-    except (DataSourceError, ValueError) as exc:
-        states["tool"] = StageState("error", str(exc))
-        yield frame("資料驗證失敗，請檢查 CSV 內容")
+        compare_symbols = _parse_compare_symbols(compare_text)
+    except ValueError as exc:
         raise gr.Error(str(exc)) from exc
 
-    states["tool"] = StageState("done", f"{len(data)} 筆資料通過驗證，指標已計算")
+    cache_dir = ROOT / ".cache"
+
+    # Stage 1: Python Tool ---------------------------------------------------
+    states["tool"] = StageState("active", "正在讀取資料…")
+    # A new run clears the previous download so an old report is never offered.
+    yield frame("Python Tool 正在讀取資料", download=gr.update(value=None, interactive=False))
+    try:
+        if use_twse:
+            loaded = None
+            for item in iter_twse_history(symbol, start_month, end_month, cache_dir=cache_dir):
+                if isinstance(item, FetchProgress):
+                    states["tool"] = StageState("active", _fetch_progress_text(item))
+                    yield frame("Python Tool 正在下載歷史資料")
+                else:
+                    loaded = item
+            label = f"{loaded.symbol} {loaded.name}" if loaded.name else loaded.symbol
+            first_day = loaded.data["Date"].iloc[0].date().isoformat()
+            last_day = loaded.data["Date"].iloc[-1].date().isoformat()
+            source_name = f"證交所個股日成交資訊：{label}（{first_day}～{last_day}）"
+            loader_name = "fetch_twse_history"
+        else:
+            loaded = load_csv_data(file_path, cache_dir=cache_dir)
+            label = Path(file_path).stem
+            source_name = f"CSV：{Path(file_path).name}"
+            loader_name = "load_csv_data"
+        data = loaded.data
+        states["tool"] = StageState("active", f"{len(data)} 筆資料已讀取，正在計算指標…")
+        yield frame("Python Tool 正在計算指標")
+        metrics = calculate_metrics(data)
+        # Extra descriptive facts (up/down days, peak and trough) for the
+        # plain-language explanations; the headline metrics stay unchanged.
+        facts = {**metrics, **describe_price_path(data)}
+        figure = _draw_chart(data)
+        risk_figure = build_risk_chart(price_path_series(data))
+    except (DataSourceError, ValueError) as exc:
+        states["tool"] = StageState("error", str(exc))
+        yield frame("資料讀取或驗證失敗，請檢查輸入")
+        raise gr.Error(str(exc)) from exc
+
+    # Comparison: a failure here is reported in the comparison card and does
+    # not stop the main analysis.
+    comparison = None
+    compare_message = None
+    if compare_symbols:
+        try:
+            series = {label: data}
+            first_month, last_month = months_covering(
+                data["Date"].iloc[0].date(), data["Date"].iloc[-1].date()
+            )
+            for code in compare_symbols:
+                if use_twse and code == loaded.symbol:
+                    continue
+                result = None
+                for item in iter_twse_history(code, first_month, last_month, cache_dir=cache_dir):
+                    if isinstance(item, FetchProgress):
+                        states["tool"] = StageState("active", "比較資料：" + _fetch_progress_text(item))
+                        yield frame("Python Tool 正在下載比較資料")
+                    else:
+                        result = item
+                series[f"{result.symbol} {result.name}" if result.name else result.symbol] = result.data
+            if len(series) >= 2:
+                comparison = compare_series(series)
+                facts["comparison"] = [
+                    {"label": name, **comparison.metrics[name]} for name in comparison.labels
+                ]
+        except (DataSourceError, ValueError) as exc:
+            compare_message = f"比較資料無法取得：{exc}（主要分析不受影響）"
+
+    compare_note = f"，比較 {len(comparison.labels)} 檔" if comparison else ""
+    states["tool"] = StageState("done", f"{len(data)} 筆資料通過驗證，指標已計算{compare_note}")
     llm, model_status = _optional_gemini(bool(use_gemini))
-    source_name = f"CSV：{Path(file_path).name}"
 
     # Stage 2-4: agents -------------------------------------------------------
     if llm is None:
@@ -211,6 +338,10 @@ def analyze_csv(
         headline,
         kpis=render_kpis(metrics, data["Close"].tolist()),
         chart=figure,
+        plain=render_plain_card(facts),
+        risk=risk_figure,
+        compare=render_compare_card(comparison, compare_message),
+        compare_chart=build_compare_chart(comparison) if comparison else None,
     )
 
     order = ["planner", "analyst", "critic"]
@@ -220,7 +351,7 @@ def analyze_csv(
         "critic": "Critic 正在檢查結論",
     }
     agent_result = None
-    for kind, payload in _run_agents_with_progress(question, metrics, source_name, llm):
+    for kind, payload in _run_agents_with_progress(question, facts, source_name, llm):
         if kind == "role" and payload in order:
             position = order.index(payload)
             for earlier in order[:position]:
@@ -236,27 +367,35 @@ def analyze_csv(
 
     # Stage 5: report ---------------------------------------------------------
     states["report"] = StageState("active", "組裝報告中…")
+    # Offline, the Analyst text *is* the plain-language summary shown first in
+    # the report, so it is not repeated under the agent observations.
+    analyst_text = (
+        "（離線規則模式：Analyst 的輸出即上方「白話重點」。）"
+        if modes.get("analyst") == "deterministic"
+        else agent_result["analysis"]
+    )
     report = build_historical_report(
         metrics,
         data_source=source_name,
         agent_outputs={
             "Planner（規劃）": agent_result["plan"],
-            "Analyst（分析）": agent_result["analysis"],
+            "Analyst（分析）": analyst_text,
             "Critic（檢查）": agent_result["critique"],
         },
         limitations=LIMITATIONS,
+        plain_points=plain_points(facts),
+        comparison_points=comparison_points(comparison) if comparison else None,
     )
 
+    load_result = {"rows": len(data), "source": loaded.source, "from_cache": loaded.from_cache}
+    if use_twse:
+        load_result.update(symbol=loaded.symbol, name=loaded.name, months=[start_month, end_month])
     tool_trace = [
         {
             "step": 1,
             "type": "tool",
-            "name": "load_csv_data",
-            "result": {
-                "rows": len(data),
-                "source": loaded.source,
-                "from_cache": loaded.from_cache,
-            },
+            "name": loader_name,
+            "result": load_result,
         },
         {
             "step": 2,
@@ -270,8 +409,61 @@ def analyze_csv(
             "name": "add_moving_averages",
             "arguments": {"windows": [5, 20]},
         },
+        {
+            "step": 4,
+            "type": "tool",
+            "name": "describe_price_path",
+            "result": {
+                key: value
+                for key, value in facts.items()
+                if key not in metrics and key != "comparison"
+            },
+        },
+        *(
+            [
+                {
+                    "step": 5,
+                    "type": "tool",
+                    "name": "compare_series",
+                    "result": {
+                        "shared_days": comparison.shared_days,
+                        "metrics": comparison.metrics,
+                    },
+                }
+            ]
+            if comparison
+            else []
+        ),
         *[{"type": "agent", **item} for item in agent_result["trace"]],
     ]
+    trace_json = json.loads(json.dumps(tool_trace, ensure_ascii=False, default=str))
+
+    # Downloadable HTML report: same content as the page, charts included.
+    figures = [
+        ("價格走勢", "收盤價、5 日 / 20 日均線與成交量。", figure),
+        ("漲跌與回落", "上：每天漲跌多少；下：距離之前最高點跌了多少。", risk_figure),
+    ]
+    if comparison:
+        figures.append(("多檔比較", "每檔都從共同第一天的 100 元開始。", build_compare_chart(comparison)))
+    try:
+        html = build_report_html(
+            title=f"StockLens 分析報告｜{label}",
+            report_markdown=report,
+            figures=figures,
+            agent_outputs=[
+                ("Planner 規劃", agent_result["plan"]),
+                ("Analyst 分析", agent_result["analysis"]),
+                ("Critic 檢查", agent_result["critique"]),
+            ],
+            trace=trace_json,
+        )
+        report_path = write_report_file(
+            html, f"StockLens_{label}_{metrics['start_date']}_{metrics['end_date']}"
+        )
+        download = gr.update(value=str(report_path), interactive=True)
+    except Exception as exc:  # the on-page report is still complete
+        download = gr.update(value=None, interactive=False)
+        trace_json.append({"type": "tool", "name": "build_report_html", "error": str(exc)})
     status = (
         f"**執行模式：** {model_status}  \n"
         f"**使用 LLM 的 Agent：** {'是' if agent_result['used_llm'] else '否'}  \n"
@@ -284,9 +476,16 @@ def analyze_csv(
         analysis=agent_result["analysis"],
         critique=agent_result["critique"],
         report=report,
-        trace=json.loads(json.dumps(tool_trace, ensure_ascii=False, default=str)),
+        trace=trace_json,
         status=status,
+        download=download,
     )
+
+
+def analyze_csv(file_path: str | None, question: str, use_gemini: bool):
+    """CSV-only entry point (kept for tests and scripts)."""
+
+    yield from analyze(SOURCE_CSV, file_path, "", "", "", "", question, use_gemini)
 
 
 # --------------------------------------------------------------------------- #
@@ -382,19 +581,61 @@ with gr.Blocks(
         gr.HTML(
             section_heading(
                 "03 / 分析工作區",
-                "上傳資料，交給 Agent 團隊",
-                "CSV 需包含 Date、Open、High、Low、Close、Volume。沒有資料？先載入範例試跑一次。",
+                "選好資料，交給 Agent 團隊",
+                "上傳 CSV，或直接輸入上市代號向證交所抓歷史日資料；還可以加入 1–2 檔一起比較。",
             ),
             apply_default_css=False,
             js_on_load=None,
         )
+        month_choices = _month_choices()
         with gr.Row(equal_height=False, elem_classes=["sl-work"]):
             with gr.Column(scale=6, min_width=300, elem_classes=["sl-panel", "sl-panel--inputs"]):
-                csv_file = gr.File(
-                    label="歷史股價 CSV",
-                    file_types=[".csv"],
-                    type="filepath",
-                    elem_id="csv-upload",
+                source_mode = gr.Radio(
+                    [SOURCE_CSV, SOURCE_TWSE],
+                    value=SOURCE_CSV,
+                    label="資料來源",
+                    elem_id="source-mode",
+                )
+                with gr.Group(visible=True, elem_id="csv-group") as csv_group:
+                    csv_file = gr.File(
+                        label="歷史股價 CSV（Date、Open、High、Low、Close、Volume，或證交所下載的 CSV）",
+                        file_types=[".csv"],
+                        type="filepath",
+                        elem_id="csv-upload",
+                    )
+                with gr.Group(visible=False, elem_id="twse-group") as twse_group:
+                    symbol_box = gr.Textbox(
+                        label="證交所代號（上市證券）",
+                        placeholder="例如 00894、2330、0050",
+                        max_lines=1,
+                        elem_id="symbol-box",
+                    )
+                    with gr.Row(elem_id="month-row"):
+                        start_month_box = gr.Dropdown(
+                            month_choices,
+                            value=month_choices[5],
+                            label="起始月份",
+                            allow_custom_value=True,
+                            elem_id="start-month",
+                        )
+                        end_month_box = gr.Dropdown(
+                            month_choices,
+                            value=month_choices[0],
+                            label="結束月份",
+                            allow_custom_value=True,
+                            elem_id="end-month",
+                        )
+                    gr.Markdown(
+                        f"資料來自證交所「個股日成交資訊」，是每日收盤後的**歷史資料，不是即時報價**。"
+                        f"一次最多 {MAX_MONTHS} 個月；為了不給證交所造成負擔，每個月份會間隔約 2 秒下載，"
+                        "抓過的月份會存在快取。上櫃股票請改用 CSV 上傳。",
+                        elem_classes=["sl-hint"],
+                    )
+                compare_box = gr.Textbox(
+                    label="比較對象（選填，最多 2 檔上市代號）",
+                    placeholder="例如 0050, 006208；留空則不比較",
+                    max_lines=1,
+                    elem_id="compare-box",
                 )
                 question_box = gr.Textbox(
                     label="想請 Agent 分析什麼？",
@@ -413,7 +654,7 @@ with gr.Blocks(
                     variant="primary",
                     elem_id="analyze-button",
                 )
-                with gr.Row(elem_id="sample-actions"):
+                with gr.Row(elem_id="sample-actions") as sample_row:
                     sample_button = gr.Button("載入範例資料", elem_id="sample-button", size="md")
                     gr.DownloadButton(
                         "下載範例 CSV",
@@ -435,7 +676,7 @@ with gr.Blocks(
                     js_on_load=None,
                 )
                 status_box = gr.Markdown(
-                    "**準備完成：** 請上傳 CSV 或載入範例資料，再開始分析。",
+                    "**準備完成：** 請上傳 CSV、載入範例資料或輸入證交所代號，再開始分析。",
                     elem_id="mode-card",
                 )
 
@@ -445,18 +686,48 @@ with gr.Blocks(
             section_heading(
                 "04 / 分析成果",
                 "這段期間發生了什麼",
-                "所有數值由 Python 工具依上傳資料計算；圖表可縮放，滑鼠停留可看每日數值。",
+                "所有數值由 Python 工具依你提供的歷史資料計算；圖表可縮放，滑鼠停留可看每日數值。",
             ),
             apply_default_css=False,
             js_on_load=None,
         )
         kpi_box = gr.HTML(render_kpis(), elem_id="sl-kpis", apply_default_css=False, js_on_load=None)
+        plain_box = gr.HTML(
+            render_plain_card(), elem_id="sl-plain", apply_default_css=False, js_on_load=None
+        )
+        gr.HTML(
+            '<p class="sl-chart-title"><b>價格走勢</b>'
+            "<span>收盤價、5 日 / 20 日均線與成交量</span></p>",
+            apply_default_css=False,
+            js_on_load=None,
+        )
         with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"]):
             # The section heading names the chart; Gradio's label would cover the legend.
             chart = gr.Plot(
                 label="收盤價、5 日 / 20 日均線與成交量",
                 show_label=False,
                 elem_id="sl-chart",
+            )
+        gr.HTML(
+            '<p class="sl-chart-title"><b>漲跌與回落</b>'
+            "<span>上：每天漲或跌了多少；下：價格離之前最高點還差多少（越往下代表跌得越深）</span></p>",
+            apply_default_css=False,
+            js_on_load=None,
+        )
+        with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"]):
+            risk_chart = gr.Plot(
+                label="每天漲跌與距離高點",
+                show_label=False,
+                elem_id="sl-risk-chart",
+            )
+        compare_card = gr.HTML(
+            render_compare_card(), elem_id="sl-compare", apply_default_css=False, js_on_load=None
+        )
+        with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"], elem_id="sl-compare-panel"):
+            compare_chart = gr.Plot(
+                label="多檔比較：期初 100 元",
+                show_label=False,
+                elem_id="sl-compare-chart",
             )
 
     # 05 Agent reports ---------------------------------------------------------
@@ -470,6 +741,18 @@ with gr.Blocks(
             apply_default_css=False,
             js_on_load=None,
         )
+        with gr.Row(elem_id="report-actions"):
+            report_download = gr.DownloadButton(
+                "下載完整報告（HTML，含互動圖表）",
+                value=None,
+                interactive=False,
+                elem_id="report-download",
+                size="md",
+            )
+            gr.Markdown(
+                "完成分析後即可下載。檔案可離線開啟，包含白話重點、所有圖表、各 Agent 輸出與執行紀錄。",
+                elem_classes=["sl-hint"],
+            )
         with gr.Tabs(elem_id="sl-report-tabs", overflow_behavior="wrap"):
             with gr.Tab("Planner 規劃", id="planner"):
                 plan_box = gr.Markdown(EMPTY_AGENT_TEXT, elem_classes=["sl-doc"])
@@ -500,13 +783,22 @@ with gr.Blocks(
             gr.update(interactive=True),
         )
 
-    analyze_button.click(
+    analysis_event = analyze_button.click(
         _lock_controls,
         outputs=[analyze_button, sample_button],
         queue=False,
     ).then(
-        analyze_csv,
-        inputs=[csv_file, question_box, use_gemini_box],
+        analyze,
+        inputs=[
+            source_mode,
+            csv_file,
+            symbol_box,
+            start_month_box,
+            end_month_box,
+            compare_box,
+            question_box,
+            use_gemini_box,
+        ],
         outputs=[
             pipeline_box,
             kpi_box,
@@ -517,10 +809,24 @@ with gr.Blocks(
             report_box,
             tool_trace,
             status_box,
+            plain_box,
+            risk_chart,
+            compare_card,
+            compare_chart,
+            report_download,
         ],
         # The pipeline panel is the progress indicator; Gradio's overlay would hide it.
         show_progress="hidden",
-    ).then(
+    )
+    # Unlock on success *and* on failure: the Gradio 6 front end does not run
+    # a ``.then()`` step after a gr.Error, which left the button stuck on
+    # 「分析進行中…」 after a CSV failed validation.
+    analysis_event.success(
+        _unlock_controls,
+        outputs=[analyze_button, sample_button],
+        queue=False,
+    )
+    analysis_event.failure(
         _unlock_controls,
         outputs=[analyze_button, sample_button],
         queue=False,
@@ -529,6 +835,31 @@ with gr.Blocks(
         lambda: str(SAMPLE_CSV),
         outputs=csv_file,
     )
+
+    def _switch_source(mode: str):
+        csv_mode = mode != SOURCE_TWSE
+        return (
+            gr.update(visible=csv_mode),
+            gr.update(visible=not csv_mode),
+            gr.update(visible=csv_mode),
+        )
+
+    source_mode.change(
+        _switch_source,
+        inputs=source_mode,
+        outputs=[csv_group, twse_group, sample_row],
+        queue=False,
+    )
+
+    # A Space can run for weeks: refresh the month list on every page load.
+    def _refresh_months():
+        choices = _month_choices()
+        return (
+            gr.update(choices=choices, value=choices[5]),
+            gr.update(choices=choices, value=choices[0]),
+        )
+
+    demo.load(_refresh_months, outputs=[start_month_box, end_month_box], queue=False)
 
 
 if __name__ == "__main__":
@@ -541,4 +872,8 @@ if __name__ == "__main__":
     }
     if os.getenv("PORT"):
         launch_options["server_port"] = int(os.environ["PORT"])
+    # Gradio prints http://0.0.0.0:<port>, which browsers refuse
+    # (ERR_ADDRESS_INVALID). 0.0.0.0 is the listen address, not a page URL.
+    port = launch_options.get("server_port") or int(os.getenv("GRADIO_SERVER_PORT", "7860"))
+    print(f"* 本機請用瀏覽器開啟：http://127.0.0.1:{port}", flush=True)
     demo.launch(**launch_options)

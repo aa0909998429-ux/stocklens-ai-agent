@@ -14,6 +14,8 @@ import json
 import re
 from typing import Any, Callable, Mapping
 
+from stocklens.plain_language import PLAIN_STYLE, plain_plan, plain_points, plain_review
+
 
 LLMCallable = Callable[[str, str], str]
 
@@ -84,27 +86,13 @@ def _safe_llm_output(
 
 
 def _planner_fallback(symbol: str, question: str) -> str:
-    return (
-        f"分析對象：{symbol}。使用者關注：{question}。"
-        "步驟 1：確認資料期間與筆數；"
-        "步驟 2：比較期初、期末與期間報酬；"
-        "步驟 3：檢視歷史波動度與最大回撤；"
-        "步驟 4：由 Critic 檢查陳述是否超出資料。"
-    )
+    return f"分析對象：{symbol}\n\n{plain_plan(question)}"
 
 
 def _analyst_fallback(metrics: Mapping[str, Any]) -> str:
-    start = metrics.get("start_date", "未知")
-    end = metrics.get("end_date", "未知")
-    observations = metrics.get("observations", "未知")
-    period_return = _format_percent(metrics.get("period_return_percent"))
-    volatility = _format_percent(metrics.get("annualized_historical_volatility_percent"))
-    drawdown = _format_percent(metrics.get("max_drawdown_percent"))
-    return (
-        f"資料涵蓋 {start} 至 {end}，共 {observations} 筆。"
-        f"期間歷史報酬為 {period_return}；年化歷史波動度為 {volatility}；"
-        f"樣本期間最大回撤為 {drawdown}。上述數值只描述輸入資料。"
-    )
+    """Plain-language bullets built only from the calculated metrics."""
+
+    return "\n".join(f"- {point}" for point in plain_points(metrics))
 
 
 def _critic_fallback(metrics: Mapping[str, Any], analyst_output: str) -> str:
@@ -120,11 +108,11 @@ def _critic_fallback(metrics: Mapping[str, Any], analyst_output: str) -> str:
         )
         if key not in metrics
     ]
-    if missing:
-        return f"檢查結果：缺少 {', '.join(missing)}，解讀時應標示資料不足。"
-    if _contains_prohibited_advice(analyst_output):
-        return "檢查結果：分析含有交易指示，已拒絕採用並改用歷史資料摘要。"
-    return "檢查結果：數值欄位齊全，內容限於歷史描述，未提出交易指示。"
+    return plain_review(
+        metrics,
+        missing=missing,
+        unsafe=_contains_prohibited_advice(analyst_output),
+    )
 
 
 def run_stock_agents(
@@ -151,7 +139,9 @@ def run_stock_agents(
 
     planner_prompt = (
         "你是 Planner。請規劃如何解讀以下歷史指標，只能描述資料，"
-        "不可給出買賣指令、目標價或獲利保證。\n"
+        "不可給出買賣指令、目標價或獲利保證。"
+        "請用 3–4 個讀者會想問的白話問題列出解讀順序。\n"
+        f"{PLAIN_STYLE}\n"
         f"標的：{clean_symbol}\n使用者問題：{clean_question}\n指標：{metrics_json}"
     )
     plan, mode = _safe_llm_output(
@@ -164,8 +154,10 @@ def run_stock_agents(
 
     analyst_prompt = (
         "你是 Analyst。依照計畫解釋歷史指標，明確標示期間與限制，"
-        "不可預測未來或提出交易指示。\n"
-        f"使用者問題：{clean_question}\n計畫：{plan}\n指標：{metrics_json}"
+        "不可預測未來或提出交易指示。數字只能使用下方指標，不可自行計算新數字。\n"
+        f"{PLAIN_STYLE}\n"
+        f"使用者問題：{clean_question}\n計畫：{plan}\n指標：{metrics_json}\n"
+        f"可參考的白話事實（由程式產生）：\n{_analyst_fallback(metrics)}"
     )
     analysis, mode = _safe_llm_output(
         llm,
@@ -177,7 +169,9 @@ def run_stock_agents(
 
     critic_prompt = (
         "你是 Critic。檢查分析是否忠於指標、是否把歷史描述誤寫成未來預測，"
-        "以及是否含有買賣指令、目標價或獲利保證。\n"
+        "以及是否含有買賣指令、目標價或獲利保證。"
+        "請用 ✅ / ⚠️ 條列檢查結果，讓一般讀者一眼看懂哪些可信、哪些要小心。\n"
+        f"{PLAIN_STYLE}\n"
         f"使用者問題：{clean_question}\n指標：{metrics_json}\n待檢查分析：{analysis}"
     )
     critique, mode = _safe_llm_output(
@@ -194,7 +188,7 @@ def run_stock_agents(
         (
             f"### {clean_symbol} 歷史資料摘要",
             _analyst_fallback(metrics),
-            f"**品質檢查**：{critique}",
+            f"**品質檢查**\n\n{critique}",
             DISCLAIMER,
         )
     )

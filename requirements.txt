@@ -1,5 +1,6 @@
 gradio>=5,<7
 google-genai>=1,<4
+markdown-it-py>=3,<5
 numpy>=2,<2.4
 pandas>=2,<3
 plotly>=6,<7

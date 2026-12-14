@@ -50,6 +50,7 @@ class StockDataResult:
     symbol: str | None = None
     as_of_date: str | None = None
     from_cache: bool = False
+    name: str | None = None
 
 
 _COLUMN_ALIASES = {
@@ -110,17 +111,46 @@ def _strip_numeric_separators(frame: pd.DataFrame) -> pd.DataFrame:
     return cleaned
 
 
+_ROC_DATE = re.compile(r"^\s*(\d{2,3})[/\-.](\d{1,2})[/\-.](\d{1,2})\s*$")
+
+
+def _convert_roc_dates(frame: pd.DataFrame) -> pd.DataFrame:
+    """Convert ROC (民國) dates such as ``115/12/01`` to ISO dates.
+
+    Only applied when *every* non-empty Date value is a two- or three-digit
+    ROC year, so ordinary ISO or western dates are never reinterpreted.
+    """
+
+    if "Date" not in frame.columns:
+        return frame
+    values = frame["Date"].dropna().astype(str).str.strip()
+    values = values[values != ""]
+    if values.empty or not values.map(lambda v: bool(_ROC_DATE.match(v))).all():
+        return frame
+
+    def to_iso(value: object) -> object:
+        match = _ROC_DATE.match(str(value)) if value is not None else None
+        if not match:
+            return value
+        year, month, day = (int(part) for part in match.groups())
+        return f"{year + 1911:04d}-{month:02d}-{day:02d}"
+
+    converted = frame.copy()
+    converted["Date"] = converted["Date"].map(to_iso)
+    return converted
+
+
 def normalize_ohlcv(data: pd.DataFrame | Sequence[Mapping[str, Any]]) -> pd.DataFrame:
     """Normalize common English or TWSE Chinese column names to OHLCV.
 
-    The returned dataframe is validated by the same deterministic rules used
-    by the historical analysis module and therefore requires at least two
-    distinct dates.
+    Also accepts ROC calendar dates (TWSE exports).  The returned dataframe
+    is validated by the same deterministic rules used by the historical
+    analysis module and therefore requires at least two distinct dates.
     """
 
     try:
         frame = data.copy() if isinstance(data, pd.DataFrame) else pd.DataFrame(data)
-        frame = _strip_numeric_separators(_canonicalize_columns(frame))
+        frame = _strip_numeric_separators(_convert_roc_dates(_canonicalize_columns(frame)))
         return validate_stock_data(frame)
     except DataFormatError:
         raise
@@ -176,6 +206,70 @@ def _csv_cache_key(path: Path) -> str:
     return f"csv:v1:{digest}"
 
 
+# UTF-8 first; CP950 (Big5) covers CSV files downloaded from the TWSE website.
+_CSV_ENCODINGS = ("utf-8-sig", "cp950")
+
+
+def _decode_csv_bytes(body: bytes) -> str:
+    for encoding in _CSV_ENCODINGS:
+        try:
+            return body.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise DataSourceError("無法解析 CSV：檔案編碼不是 UTF-8 或 Big5（CP950），請另存為 UTF-8 CSV 後再上傳")
+
+
+def _read_csv_table(path: Path) -> pd.DataFrame:
+    """Read a plain OHLCV CSV or a TWSE 「各日成交資訊」 export.
+
+    TWSE exports are Big5 encoded, start with a title line before the header,
+    and end with explanatory note lines.  The header is the first row whose
+    names map to both Date and Close; rows after the last complete data row
+    that have a single field are treated as notes and dropped.  A short row
+    *between* data rows is still an error, so malformed data is never hidden.
+    """
+
+    try:
+        text = _decode_csv_bytes(path.read_bytes())
+    except OSError as exc:
+        raise DataSourceError(f"無法讀取 CSV：{exc}") from exc
+    try:
+        rows = [row for row in csv.reader(io.StringIO(text)) if any(cell.strip() for cell in row)]
+    except csv.Error as exc:
+        raise DataSourceError(f"無法解析 CSV：{exc}") from exc
+
+    header_index = None
+    for index, row in enumerate(rows[:20]):
+        mapped = {_COLUMN_ALIASES.get(_normalized_column_name(cell)) for cell in row}
+        if {"Date", "Close"} <= mapped:
+            header_index = index
+            break
+    if header_index is None:
+        # No recognizable header: keep the old behaviour so validation explains what is missing.
+        try:
+            return pd.read_csv(io.StringIO(text))
+        except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+            raise DataSourceError(f"無法解析 CSV：{exc}") from exc
+
+    header = [cell.strip() for cell in rows[header_index]]
+    width = len([name for name in header if name])
+    body = rows[header_index + 1 :]
+    last_full = max((i for i, row in enumerate(body) if len(row) >= width), default=-1)
+    trailing = body[last_full + 1 :]
+    if any(len(row) > 1 for row in trailing):
+        raise DataSourceError("無法解析 CSV：資料列欄位數與標題列不一致")
+    data_rows = body[: last_full + 1]
+    if any(len(row) < width for row in data_rows):
+        raise DataSourceError("無法解析 CSV：部分資料列欄位不足")
+
+    keep = [i for i, name in enumerate(header) if name]
+    return pd.DataFrame(
+        [[row[i] if i < len(row) else "" for i in keep] for row in data_rows],
+        columns=[header[i] for i in keep],
+        dtype="string",
+    )
+
+
 def load_csv_data(
     path: str | Path,
     *,
@@ -195,10 +289,7 @@ def load_csv_data(
             except (KeyError, TypeError, DataFormatError):
                 pass
 
-    try:
-        raw = pd.read_csv(csv_path)
-    except (OSError, UnicodeError, pd.errors.ParserError) as exc:
-        raise DataSourceError(f"無法解析 CSV：{exc}") from exc
+    raw = _read_csv_table(csv_path)
     frame = normalize_ohlcv(raw)
     if cache is not None:
         cache.write(key, {"schema_version": 1, "rows": _frame_payload(frame)})
