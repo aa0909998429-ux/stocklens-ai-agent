@@ -57,6 +57,72 @@ def read_asset(relative_path: str) -> str:
     return (ASSETS_DIR / relative_path).read_text(encoding="utf-8")
 
 
+# Gradio's own defaults include rules such as ``.gradio-container-X h2 {font-size: inherit}``
+# (specificity 0,1,1), which beat a plain ``.sl-h2``.  A local ``python app.py`` adds a
+# prefixed copy of the custom CSS (``.gradio-container.gradio-container-X .contain ...``)
+# so ours wins, but a Hugging Face Space does not, and the page there lost its type scale.
+# We therefore ship that scoped copy ourselves; the doubled class keeps the same 0,3,0
+# weight without naming a Gradio version.
+CSS_SCOPE = ".gradio-container.gradio-container .contain"
+_SCOPED_AT_RULES = ("@media", "@supports", "@container", "@layer")
+
+
+def _split_selectors(prelude: str) -> list[str]:
+    parts, depth, current = [], 0, []
+    for char in prelude:
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current).strip())
+    return [part for part in parts if part]
+
+
+def _scope_block(css: str, scope: str) -> str:
+    out: list[str] = []
+    index, length = 0, len(css)
+    while index < length:
+        brace = css.find("{", index)
+        semicolon = css.find(";", index)
+        if brace == -1:
+            break
+        if semicolon != -1 and semicolon < brace:  # @import / @charset statement
+            index = semicolon + 1
+            continue
+        prelude = css[index:brace].strip()
+        depth, cursor = 1, brace + 1
+        while cursor < length and depth:
+            if css[cursor] == "{":
+                depth += 1
+            elif css[cursor] == "}":
+                depth -= 1
+            cursor += 1
+        body = css[brace + 1 : cursor - 1]
+        index = cursor
+        if prelude.startswith(_SCOPED_AT_RULES):
+            inner = _scope_block(body, scope)
+            if inner.strip():
+                out.append(f"{prelude} {{\n{inner}\n}}")
+        elif prelude.startswith("@"):
+            continue  # @keyframes / @font-face: the unscoped copy already defines them
+        elif prelude:
+            selectors = ", ".join(f"{scope} {sel}" for sel in _split_selectors(prelude))
+            out.append(f"{selectors} {{{body}}}")
+    return "\n".join(out)
+
+
+def scope_css(css: str, scope: str = CSS_SCOPE) -> str:
+    """Return ``css`` followed by a copy whose selectors are nested under ``scope``."""
+
+    without_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return f"{css}\n\n/* scoped copy (see stocklens.ui.CSS_SCOPE) */\n{_scope_block(without_comments, scope)}\n"
+
+
 def render_template(name: str) -> str:
     """Load ``assets/templates/<name>.html`` and inline the logo."""
 
@@ -641,6 +707,8 @@ def build_price_chart(enriched: pd.DataFrame) -> go.Figure:
 
 
 __all__ = [
+    "CSS_SCOPE",
+    "scope_css",
     "AGENT_MODE_LABELS",
     "PIPELINE_STAGES",
     "StageState",

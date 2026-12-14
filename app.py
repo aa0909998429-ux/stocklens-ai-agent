@@ -71,6 +71,7 @@ from stocklens.ui import (
     build_risk_chart,
     page_head,
     read_asset,
+    scope_css,
     render_compare_card,
     render_kpis,
     render_pipeline,
@@ -563,7 +564,7 @@ def _build_theme() -> gr.themes.Base:
 
 
 theme = _build_theme()
-APP_CSS = read_asset("styles.css")
+APP_CSS = scope_css(read_asset("styles.css"))
 APP_HEAD = page_head()
 
 
