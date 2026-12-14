@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28" role="img" aria-label="StockLens">
+  <defs>
+    <linearGradient id="sl-logo-g" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#4c8dff"/>
+      <stop offset="0.55" stop-color="#2dd4bf"/>
+      <stop offset="1" stop-color="#8b7cf6"/>
+    </linearGradient>
+  </defs>
+  <circle cx="14" cy="14" r="10.5" fill="none" stroke="url(#sl-logo-g)" stroke-width="2.2"/>
+  <path d="M7.5 17.2 L11.4 13.1 L14.3 15.6 L19.8 9.6" fill="none" stroke="#e6ecf5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M21.7 21.7 L28 28" stroke="url(#sl-logo-g)" stroke-width="2.8" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,74 @@
+<!-- 01 Hero. Static markup; {{LOGO}} is replaced by assets/logo.svg in stocklens.ui. -->
+<header class="sl-nav" id="sl-nav">
+  <a class="sl-nav__brand" href="#sl-top" data-scroll aria-label="StockLens 回到頂端">{{LOGO}}<span>StockLens</span></a>
+  <nav class="sl-nav__links" aria-label="頁面區段">
+    <a href="#sl-workflow" data-scroll>流程</a>
+    <a href="#sl-workspace" data-scroll>分析</a>
+    <a href="#sl-results" data-scroll>成果</a>
+    <a href="#sl-reports" data-scroll>報告</a>
+  </nav>
+  <a class="sl-nav__cta" href="#sl-workspace" data-scroll>開始分析</a>
+</header>
+
+<section class="sl-hero" id="sl-top" aria-labelledby="sl-hero-title">
+  <!-- Decorative only: an illustrative line, not market data. -->
+  <div class="sl-hero__bg" aria-hidden="true">
+    <div class="sl-hero__grid"></div>
+    <svg class="sl-hero__line" viewBox="0 0 1200 420" preserveAspectRatio="none">
+      <defs>
+        <linearGradient id="sl-hero-stroke" x1="0" x2="1" y1="0" y2="0">
+          <stop offset="0" stop-color="#4c8dff" stop-opacity="0"/>
+          <stop offset="0.25" stop-color="#4c8dff"/>
+          <stop offset="0.7" stop-color="#2dd4bf"/>
+          <stop offset="1" stop-color="#8b7cf6"/>
+        </linearGradient>
+        <linearGradient id="sl-hero-area" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stop-color="#2dd4bf" stop-opacity="0.16"/>
+          <stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path class="sl-hero__area" fill="url(#sl-hero-area)" d=""/>
+      <path class="sl-hero__path" fill="none" stroke="url(#sl-hero-stroke)" stroke-width="2" pathLength="1" d=""/>
+    </svg>
+    <div class="sl-hero__ticks"></div>
+  </div>
+
+  <div class="sl-hero__inner">
+    <div class="sl-hero__copy">
+      <p class="sl-eyebrow"><span class="sl-dot"></span>Multi-Agent · 歷史資料 · 教學展示</p>
+      <h1 id="sl-hero-title" class="sl-hero__title">StockLens<span>多 Agent 股市分析系統</span></h1>
+      <p class="sl-hero__lede">
+        上傳一份歷史股價 CSV，由 Python 工具先算出真實的報酬、波動與回撤，
+        再交給 Planner、Analyst、Critic 規劃、解讀與互相檢查。每一步的輸入與輸出都留下紀錄。
+      </p>
+      <div class="sl-hero__actions">
+        <a class="sl-btn sl-btn--primary" href="#sl-workspace" data-scroll>開始分析<span aria-hidden="true">→</span></a>
+        <a class="sl-btn sl-btn--ghost" href="#sl-workflow" data-scroll>看它怎麼運作</a>
+      </div>
+      <p class="sl-hero__note" role="note">僅供教學與歷史資料分析，不構成投資建議。</p>
+    </div>
+
+    <ol class="sl-roster" aria-label="系統中的四個角色">
+      <li class="sl-roster__item" style="--i:0">
+        <span class="sl-roster__num">01</span>
+        <div><strong>Python Tool</strong><small>驗證 CSV、計算歷史指標</small></div>
+      </li>
+      <li class="sl-roster__item" style="--i:1">
+        <span class="sl-roster__num">02</span>
+        <div><strong>Planner</strong><small>依問題規劃解讀步驟</small></div>
+      </li>
+      <li class="sl-roster__item" style="--i:2">
+        <span class="sl-roster__num">03</span>
+        <div><strong>Analyst</strong><small>只根據工具數值解讀</small></div>
+      </li>
+      <li class="sl-roster__item" style="--i:3">
+        <span class="sl-roster__num">04</span>
+        <div><strong>Critic</strong><small>檢查過度推論與交易指示</small></div>
+      </li>
+    </ol>
+  </div>
+
+  <a class="sl-hero__scroll" href="#sl-workflow" data-scroll aria-label="往下看工作流程">
+    <span></span>
+  </a>
+</section>

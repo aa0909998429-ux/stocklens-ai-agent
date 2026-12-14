@@ -1,0 +1,81 @@
+<!--
+  02 Workflow. A pinned stage driven by scroll progress (assets/animations.js).
+  Without JavaScript, or when pinning is unavailable, it renders as a plain list
+  (the .is-pinned class is only added by script).
+  Order matches the real execution order in app.py: tools run first, then
+  Planner -> Analyst -> Critic, then the deterministic report.
+-->
+<section class="sl-flow" id="sl-workflow" aria-labelledby="sl-flow-title" data-step="0">
+  <div class="sl-flow__pin">
+    <div class="sl-flow__head">
+      <p class="sl-eyebrow">02 / 工作流程</p>
+      <h2 id="sl-flow-title" class="sl-h2">數字由程式算，<br class="sl-br-m">文字由 Agent 寫，<br>結論由 Critic 把關。</h2>
+    </div>
+
+    <div class="sl-flow__body">
+      <ol class="sl-flow__rail" aria-label="流程步驟">
+        <li class="sl-flow__track" aria-hidden="true"><span class="sl-flow__fill"></span></li>
+        <li><button type="button" class="sl-flow__step" data-step-btn="0"><span class="sl-mono">01</span><b>Python Tool</b><small>驗證與計算</small></button></li>
+        <li><button type="button" class="sl-flow__step" data-step-btn="1"><span class="sl-mono">02</span><b>Planner</b><small>規劃</small></button></li>
+        <li><button type="button" class="sl-flow__step" data-step-btn="2"><span class="sl-mono">03</span><b>Analyst</b><small>解讀</small></button></li>
+        <li><button type="button" class="sl-flow__step" data-step-btn="3"><span class="sl-mono">04</span><b>Critic</b><small>檢查</small></button></li>
+        <li><button type="button" class="sl-flow__step" data-step-btn="4"><span class="sl-mono">05</span><b>最終報告</b><small>整合</small></button></li>
+      </ol>
+
+      <div class="sl-flow__stage" aria-live="polite">
+        <article class="sl-flow__card" data-card="0">
+          <p class="sl-flow__kicker sl-mono">STEP 01 · TOOL</p>
+          <h3>Python Tool 先把資料變成可驗證的數字</h3>
+          <p>檢查 Date、Open、High、Low、Close、Volume 六個欄位，拒絕空值、重複日期與不合理的價格，再用 pandas 計算指標。這一步不經過任何語言模型。</p>
+          <ul class="sl-flow__io sl-mono">
+            <li><span>load_csv_data</span><em>欄位與 OHLC 驗證</em></li>
+            <li><span>calculate_metrics</span><em>報酬 · 波動 · 最大回撤</em></li>
+            <li><span>add_moving_averages</span><em>MA5 · MA20</em></li>
+          </ul>
+        </article>
+
+        <article class="sl-flow__card" data-card="1">
+          <p class="sl-flow__kicker sl-mono">STEP 02 · PLANNER</p>
+          <h3>Planner 依你的問題排出解讀順序</h3>
+          <p>讀取使用者問題與工具算出的指標，列出要先看期間與筆數、再比較報酬、最後檢視波動與回撤。規劃階段就明確禁止目標價與買賣指令。</p>
+          <ul class="sl-flow__io sl-mono">
+            <li><span>輸入</span><em>問題 + 指標 JSON</em></li>
+            <li><span>輸出</span><em>分步驟解讀計畫</em></li>
+          </ul>
+        </article>
+
+        <article class="sl-flow__card" data-card="2">
+          <p class="sl-flow__kicker sl-mono">STEP 03 · ANALYST</p>
+          <h3>Analyst 只解讀工具給的數值</h3>
+          <p>依照計畫說明這段期間的報酬、年化歷史波動度與最大回撤，並標示資料期間與限制。不預測未來，也不補上資料以外的資訊。</p>
+          <ul class="sl-flow__io sl-mono">
+            <li><span>輸入</span><em>計畫 + 指標 JSON</em></li>
+            <li><span>輸出</span><em>歷史描述與限制</em></li>
+          </ul>
+        </article>
+
+        <article class="sl-flow__card" data-card="3">
+          <p class="sl-flow__kicker sl-mono">STEP 04 · CRITIC</p>
+          <h3>Critic 檢查是否說得比資料多</h3>
+          <p>確認必要指標齊全、分析沒有超出資料範圍，也沒有交易指示或獲利承諾。違規的模型輸出會被退回，改用可重現的離線規則。</p>
+          <ul class="sl-flow__io sl-mono">
+            <li><span>檢查</span><em>欄位齊全 · 無交易指示</em></li>
+            <li><span>防護</span><em>Guardrail 逐行過濾</em></li>
+          </ul>
+        </article>
+
+        <article class="sl-flow__card" data-card="4">
+          <p class="sl-flow__kicker sl-mono">STEP 05 · REPORT</p>
+          <h3>最終報告由程式組裝，不讓模型改寫</h3>
+          <p>資料範圍、歷史統計、三個 Agent 的觀察與限制依固定格式組合，並附上完整執行紀錄，讓每個數字都能回推到工具的輸出。</p>
+          <ul class="sl-flow__io sl-mono">
+            <li><span>輸出</span><em>Markdown 報告 + 執行紀錄 JSON</em></li>
+            <li><span>模式</span><em>離線規則 · Gemini 選用</em></li>
+          </ul>
+        </article>
+      </div>
+    </div>
+
+    <p class="sl-flow__counter sl-mono" aria-hidden="true"><span class="sl-flow__now">01</span> / 05</p>
+  </div>
+</section>
