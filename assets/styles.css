@@ -1108,6 +1108,16 @@ footer.sl-never {
   .sl-footer__inner { grid-template-columns: 1fr; }
 }
 
+/* Embedded (the Space page iframe grows to the content height): nothing may
+   be sized from the viewport height, or every resize makes the page taller.
+   The class sits on <html>, outside the Gradio scope prefix, so the scoped
+   copy of these rules never matches and the plain copy has to win on its own:
+   hence !important over the scoped `.sl-hero { min-height: 100svh }`. */
+.sl-embedded .sl-hero { min-height: 760px !important; }
+@media (max-width: 760px) {
+  .sl-embedded .sl-hero { min-height: 640px !important; }
+}
+
 @media (max-height: 700px) and (min-width: 761px) {
   .sl-flow.is-pinned .sl-flow__head { margin-bottom: 16px; }
   .sl-flow.is-pinned .sl-h2 { font-size: 28px; }
