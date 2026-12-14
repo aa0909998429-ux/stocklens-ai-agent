@@ -71,6 +71,7 @@ from stocklens.ui import (
     build_risk_chart,
     page_head,
     read_asset,
+    scope_css,
     render_compare_card,
     render_kpis,
     render_pipeline,
@@ -563,8 +564,12 @@ def _build_theme() -> gr.themes.Base:
 
 
 theme = _build_theme()
-APP_CSS = read_asset("styles.css")
-APP_HEAD = page_head()
+APP_CSS = scope_css(read_asset("styles.css"))
+# The stylesheet goes into <head> as-is instead of launch(css=...): a local
+# launch rewrites custom CSS (it replaces every @media block with a prefixed
+# copy) while a Space does not, so the same css= rendered differently in the
+# two places.  A plain <style> tag reaches the browser unchanged everywhere.
+APP_HEAD = f"{page_head()}\n<style>\n{APP_CSS}\n</style>"
 
 
 with gr.Blocks(
@@ -867,7 +872,6 @@ if __name__ == "__main__":
         "server_name": "0.0.0.0",
         "pwa": True,
         "theme": theme,
-        "css": APP_CSS,
         "head": APP_HEAD,
     }
     if os.getenv("PORT"):

@@ -248,3 +248,37 @@ def test_analyze_rejects_bad_compare_symbols(app_module):
         list(app_module.analyze(app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "0050, 2330, 2317", "q", False))
     with pytest.raises(gr.Error, match="代號"):
         list(app_module.analyze(app_module.SOURCE_TWSE, None, "", "2026-11", "2026-11", "", "q", False))
+
+
+def test_scope_css_adds_weighted_copy_and_keeps_original():
+    from stocklens.ui import CSS_SCOPE, scope_css
+
+    css = (
+        "/* note { } */\n"
+        ":root { --a: 1px; }\n"
+        ".sl-h2, .a:is(.b, .c) > p { font-size: 44px; }\n"
+        "@keyframes spin { from { opacity: 0; } to { opacity: 1; } }\n"
+        "@media (max-width: 640px) { .sl-h2 { font-size: 24px; } }\n"
+    )
+    out = scope_css(css)
+    assert out.startswith(css)
+    scoped = out[len(css):]
+    assert f"{CSS_SCOPE} .sl-h2, {CSS_SCOPE} .a:is(.b, .c) > p {{" in scoped
+    assert f"@media (max-width: 640px) {{\n{CSS_SCOPE} .sl-h2 {{" in scoped
+    assert "@keyframes" not in scoped
+    assert "note" not in scoped
+
+
+def test_app_css_contains_scoped_copy_of_every_stylesheet_rule():
+    from stocklens.ui import CSS_SCOPE, read_asset, scope_css
+
+    raw = read_asset("styles.css")
+    out = scope_css(raw)
+    assert out.count(CSS_SCOPE) > 100
+    assert f"{CSS_SCOPE} .sl-h2" in out
+    assert out.count("{") == out.count("}")
+
+def test_stylesheet_ships_in_head_not_through_gradio_css(app_module):
+    head = app_module.APP_HEAD
+    assert head.count("<style>") == 1 and "</style>" not in app_module.APP_CSS
+    assert ".sl-h2" in head and "@media (max-width: 1100px)" in head
