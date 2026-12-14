@@ -1,0 +1,38 @@
+<!-- 06 Footer: architecture, stack, source link and disclaimer. -->
+<footer class="sl-footer" aria-labelledby="sl-footer-title">
+  <div class="sl-footer__inner">
+    <div class="sl-footer__brand">
+      <p class="sl-nav__brand">{{LOGO}}<span>StockLens</span></p>
+      <p class="sl-muted">課程期末專案：以 Multi-Agent、Tool Use 與 Planning 為核心的歷史股價分析原型。</p>
+      <a class="sl-btn sl-btn--ghost sl-btn--sm" href="https://github.com/aa0909998429-ux/stocklens-ai-agent" target="_blank" rel="noopener noreferrer">GitHub 原始碼<span aria-hidden="true">↗</span></a>
+    </div>
+
+    <div>
+      <h2 id="sl-footer-title" class="sl-footer__h">技術架構</h2>
+      <ol class="sl-arch sl-mono">
+        <li>CSV 上傳</li>
+        <li>資料驗證</li>
+        <li>Python 指標</li>
+        <li>Planner → Analyst → Critic</li>
+        <li>Guardrail</li>
+        <li>報告 · 圖表 · 紀錄</li>
+      </ol>
+    </div>
+
+    <div>
+      <h2 class="sl-footer__h">使用技術</h2>
+      <ul class="sl-stack">
+        <li><b>Python</b><span>pandas · numpy 指標計算</span></li>
+        <li><b>Gradio</b><span>介面與後端事件</span></li>
+        <li><b>Plotly</b><span>互動式圖表</span></li>
+        <li><b>Gemini</b><span>選用，失敗時自動改用離線規則</span></li>
+        <li><b>Hugging Face Spaces</b><span>部署環境</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="sl-footer__legal">
+    本系統僅供課程展示、歷史資料分析與學習使用，不構成投資建議或獲利保證。
+    畫面上的數值只描述使用者提供的歷史資料，不是即時行情。
+  </p>
+</footer>

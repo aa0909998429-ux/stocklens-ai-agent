@@ -1,15 +1,29 @@
-"""StockLens multi-agent Gradio application."""
+"""StockLens multi-agent Gradio application.
+
+Page structure (scroll order):
+    01 Hero            assets/templates/hero.html
+    02 Workflow        assets/templates/workflow.html (pinned, scroll-driven)
+    03 Workspace       Gradio inputs + live pipeline status
+    04 Results         KPI tiles + Plotly chart
+    05 Agent reports   one tab per agent, final report, trace, limitations
+    06 Footer          assets/templates/footer.html
+
+Styling lives in assets/styles.css and motion in assets/animations.js; this
+file only wires Gradio components to the analysis back end.
+"""
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import queue
 import sys
+import threading
 from pathlib import Path
+from typing import Any, Iterator
 
 import gradio as gr
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
 # New free Hugging Face Spaces may be provisioned on ZeroGPU.  The platform
 # requires at least one declared GPU function before it starts the container,
@@ -32,87 +46,47 @@ from stocklens.analysis import add_moving_averages, calculate_metrics
 from stocklens.data_sources import DataSourceError, load_csv_data
 from stocklens.gemini import GeminiConfigurationError, create_gemini_llm
 from stocklens.reporting import build_historical_report
+from stocklens.ui import (
+    AGENT_MODE_LABELS,
+    StageState,
+    build_price_chart,
+    page_head,
+    read_asset,
+    render_kpis,
+    render_pipeline,
+    render_template,
+    section_heading,
+)
 
+SAMPLE_CSV = ROOT / "sample_data" / "demo_stock.csv"
 
-APP_CSS = """
-.gradio-container {
-    max-width: 1440px !important;
-    margin: 0 auto !important;
-}
-#hero {
-    padding: 1.6rem 1.8rem;
-    border: 1px solid rgba(99, 102, 241, 0.22);
-    border-radius: 1.25rem;
-    background: linear-gradient(135deg, rgba(30, 64, 175, 0.12), rgba(8, 145, 178, 0.08));
-    margin-bottom: 1rem;
-}
-#hero h1 { margin-bottom: 0.45rem; }
-#hero p { font-size: 1.05rem; line-height: 1.7; }
-#mode-card {
-    padding: 0.9rem 1rem;
-    border-radius: 0.9rem;
-    background: rgba(99, 102, 241, 0.08);
-}
-#csv-upload { min-height: 14rem; }
-#question-box, #gemini-toggle { margin-top: 0.4rem; }
-#analyze-button { min-height: 3rem; font-weight: 700; }
-#disclaimer {
-    margin-top: 1rem;
-    padding: 0.9rem 1rem;
-    border-left: 4px solid #f59e0b;
-    background: rgba(245, 158, 11, 0.08);
-}
-@media (max-width: 768px) {
-    #hero { padding: 1.1rem; border-radius: 1rem; }
-    #hero h1 { font-size: 1.65rem; }
-    .gradio-container { padding-left: 0.55rem !important; padding-right: 0.55rem !important; }
-    #csv-upload { min-height: 16rem !important; margin-bottom: 1rem; }
-    #csv-upload svg { max-width: 4.5rem !important; max-height: 4.5rem !important; }
-    #question-box { margin-top: 1rem; }
-    #gemini-toggle { margin-top: 0.8rem; }
-    #sample-actions { gap: 0.55rem; }
-}
-"""
+LIMITATIONS = [
+    "輸入檔案可能是延遲、節錄或合成資料，請以畫面標示期間為準。",
+    "AI 只解讀 Python 工具算出的歷史指標，重要數值以工具結果為準。",
+    "未納入交易成本、稅費、流動性、公司基本面與即時新聞。",
+]
+
+EMPTY_AGENT_TEXT = "_尚未執行分析。完成後，這裡會顯示此 Agent 的實際輸出。_"
+
+LIMITS_MARKDOWN = (
+    "### 系統限制\n\n"
+    + "\n".join(f"- {item}" for item in LIMITATIONS)
+    + "\n- 年化歷史波動度採 252 個交易日換算，僅為描述性統計。\n\n"
+    "### 執行模式\n\n"
+    "- **離線規則**：未啟用 Gemini 時，三個 Agent 以可重現的規則產生文字，結果固定、可測試。\n"
+    "- **Gemini 選用**：勾選後由 Gemini 撰寫 Agent 文字；呼叫失敗、回應為空或含交易指示時，"
+    "該步驟自動改用離線規則，並記錄在執行紀錄中。\n"
+    "- 數值一律由 Python 工具計算，最終報告由程式組裝，不讓模型改寫數字。\n\n"
+    "### 免責聲明\n\n"
+    "**本系統僅供課程展示、歷史資料分析與學習使用，不構成投資建議或獲利保證。"
+    "畫面上的數值只描述使用者提供的歷史資料，不是即時行情。**"
+)
 
 
 def _draw_chart(data):
-    enriched = add_moving_averages(data, windows=(5, 20))
-    figure = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.08,
-        row_heights=[0.72, 0.28],
-    )
-    figure.add_trace(
-        go.Scatter(x=enriched["Date"], y=enriched["Close"], name="收盤價"),
-        row=1,
-        col=1,
-    )
-    figure.add_trace(
-        go.Scatter(x=enriched["Date"], y=enriched["MA5"], name="5 日均線"),
-        row=1,
-        col=1,
-    )
-    figure.add_trace(
-        go.Scatter(x=enriched["Date"], y=enriched["MA20"], name="20 日均線"),
-        row=1,
-        col=1,
-    )
-    figure.add_trace(
-        go.Bar(x=enriched["Date"], y=enriched["Volume"], name="成交量"),
-        row=2,
-        col=1,
-    )
-    figure.update_layout(
-        title="歷史收盤價、移動平均與成交量",
-        hovermode="x unified",
-        height=620,
-        margin=dict(l=30, r=20, t=60, b=30),
-    )
-    figure.update_yaxes(title_text="價格", row=1, col=1)
-    figure.update_yaxes(title_text="成交量", row=2, col=1)
-    return figure
+    """Price, MA5, MA20 and volume chart (styling in stocklens.ui)."""
+
+    return build_price_chart(add_moving_averages(data, windows=(5, 20)))
 
 
 def _optional_gemini(use_gemini: bool):
@@ -129,33 +103,139 @@ def _optional_gemini(use_gemini: bool):
     return role_llm, "Gemini 模式；個別呼叫失敗時會自動改用離線規則"
 
 
+def _run_agents_with_progress(question, metrics, source, llm) -> Iterator[tuple[str, Any]]:
+    """Run the agents and yield ``("role", name)`` as each one really starts.
+
+    With Gemini, each agent is a network call, so the workflow runs in a
+    worker thread and the wrapped LLM callable reports which role it is
+    serving.  Offline rules finish in milliseconds and need no thread.
+    The final item is always ``("done", result)``.
+    """
+
+    if llm is None:
+        yield "done", run_multi_agent_analysis(
+            question=question, metrics=metrics, source=source, llm=None
+        )
+        return
+
+    events: queue.Queue[str] = queue.Queue()
+    outcome: dict[str, Any] = {}
+
+    def tracked_llm(role: str, prompt: str) -> str:
+        events.put(role)
+        return llm(role, prompt)
+
+    def worker() -> None:
+        try:
+            outcome["result"] = run_multi_agent_analysis(
+                question=question, metrics=metrics, source=source, llm=tracked_llm
+            )
+        except Exception as exc:  # surfaced to the UI below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    while thread.is_alive() or not events.empty():
+        try:
+            yield "role", events.get(timeout=0.2)
+        except queue.Empty:
+            continue
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    yield "done", outcome["result"]
+
+
+def _no_change():
+    return gr.update()
+
+
 def analyze_csv(
     file_path: str | None,
     question: str,
     use_gemini: bool,
 ):
-    """Load one CSV and run tools plus Planner, Analyst and Critic."""
+    """Load one CSV, run the tools plus Planner, Analyst and Critic.
+
+    A generator: each ``yield`` reflects work that has actually finished, so
+    the pipeline panel never shows a stage as done before it is.
+    Output order: pipeline, kpis, chart, plan, analysis, critique, report,
+    trace, status.
+    """
+
+    keep = _no_change
+    states: dict[str, StageState] = {}
+
+    def frame(headline, **outputs):
+        return (
+            render_pipeline(states, headline),
+            outputs.get("kpis", keep()),
+            outputs.get("chart", keep()),
+            outputs.get("plan", keep()),
+            outputs.get("analysis", keep()),
+            outputs.get("critique", keep()),
+            outputs.get("report", keep()),
+            outputs.get("trace", keep()),
+            outputs.get("status", keep()),
+        )
 
     if not file_path:
-        raise gr.Error("請先上傳 CSV 檔案")
+        raise gr.Error("請先上傳 CSV 檔案，或按「載入範例資料」。")
 
+    # Stage 1: Python Tool ---------------------------------------------------
+    states["tool"] = StageState("active", "正在驗證 CSV 並計算指標…")
+    yield frame("Python Tool 正在計算指標")
     try:
         loaded = load_csv_data(file_path, cache_dir=ROOT / ".cache")
         data = loaded.data
         metrics = calculate_metrics(data)
         figure = _draw_chart(data)
     except (DataSourceError, ValueError) as exc:
+        states["tool"] = StageState("error", str(exc))
+        yield frame("資料驗證失敗，請檢查 CSV 內容")
         raise gr.Error(str(exc)) from exc
 
+    states["tool"] = StageState("done", f"{len(data)} 筆資料通過驗證，指標已計算")
     llm, model_status = _optional_gemini(bool(use_gemini))
     source_name = f"CSV：{Path(file_path).name}"
-    agent_result = run_multi_agent_analysis(
-        question=question,
-        metrics=metrics,
-        source=source_name,
-        llm=llm,
+
+    # Stage 2-4: agents -------------------------------------------------------
+    if llm is None:
+        for key in ("planner", "analyst", "critic"):
+            states[key] = StageState("active", "離線規則依序執行中…")
+        headline = "Planner → Analyst → Critic 依序執行中（離線規則）"
+    else:
+        states["planner"] = StageState("active", "等待 Gemini 回應…")
+        headline = "Planner 正在建立分析計畫"
+    yield frame(
+        headline,
+        kpis=render_kpis(metrics, data["Close"].tolist()),
+        chart=figure,
     )
 
+    order = ["planner", "analyst", "critic"]
+    role_headlines = {
+        "planner": "Planner 正在建立分析計畫",
+        "analyst": "Analyst 正在解讀數據",
+        "critic": "Critic 正在檢查結論",
+    }
+    agent_result = None
+    for kind, payload in _run_agents_with_progress(question, metrics, source_name, llm):
+        if kind == "role" and payload in order:
+            position = order.index(payload)
+            for earlier in order[:position]:
+                states[earlier] = StageState("done", "已回應")
+            states[payload] = StageState("active", "等待 Gemini 回應…")
+            yield frame(role_headlines[payload])
+        elif kind == "done":
+            agent_result = payload
+
+    modes = {item["role"].lower(): item["mode"] for item in agent_result["trace"]}
+    for key in order:
+        states[key] = StageState("done", AGENT_MODE_LABELS.get(modes.get(key, ""), "完成"))
+
+    # Stage 5: report ---------------------------------------------------------
+    states["report"] = StageState("active", "組裝報告中…")
     report = build_historical_report(
         metrics,
         data_source=source_name,
@@ -164,11 +244,7 @@ def analyze_csv(
             "Analyst（分析）": agent_result["analysis"],
             "Critic（檢查）": agent_result["critique"],
         },
-        limitations=[
-            "輸入檔案可能是延遲、節錄或合成資料，請以畫面標示期間為準。",
-            "AI 只解讀 Python 工具算出的歷史指標，重要數值以工具結果為準。",
-            "未納入交易成本、稅費、流動性、公司基本面與即時新聞。",
-        ],
+        limitations=LIMITATIONS,
     )
 
     tool_trace = [
@@ -201,101 +277,256 @@ def analyze_csv(
         f"**使用 LLM 的 Agent：** {'是' if agent_result['used_llm'] else '否'}  \n"
         f"**使用者問題：** {agent_result['question']}"
     )
-    return (
-        report,
-        figure,
-        json.loads(json.dumps(tool_trace, ensure_ascii=False, default=str)),
-        status,
+    states["report"] = StageState("done", "報告與執行紀錄已產生")
+    yield frame(
+        "報告產生完成，往下查看分析成果與各 Agent 輸出",
+        plan=agent_result["plan"],
+        analysis=agent_result["analysis"],
+        critique=agent_result["critique"],
+        report=report,
+        trace=json.loads(json.dumps(tool_trace, ensure_ascii=False, default=str)),
+        status=status,
     )
 
 
-theme = gr.themes.Soft(primary_hue="indigo", secondary_hue="cyan")
+# --------------------------------------------------------------------------- #
+# Theme: dark in both Gradio colour modes, so the page never flashes light.
+# --------------------------------------------------------------------------- #
+
+
+def _build_theme() -> gr.themes.Base:
+    theme = gr.themes.Base(
+        primary_hue=gr.themes.colors.blue,
+        secondary_hue=gr.themes.colors.teal,
+        neutral_hue=gr.themes.colors.slate,
+        radius_size=gr.themes.sizes.radius_md,
+        font=[
+            gr.themes.GoogleFont("Inter"),
+            "Noto Sans TC",
+            "PingFang TC",
+            "Microsoft JhengHei",
+            "system-ui",
+            "sans-serif",
+        ],
+        font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "Consolas", "monospace"],
+    )
+    values = {
+        "body_background_fill": "#05070d",
+        "body_text_color": "#e6ecf5",
+        "body_text_color_subdued": "#93a0b5",
+        "background_fill_primary": "#0b111d",
+        "background_fill_secondary": "#0e1524",
+        "border_color_primary": "rgba(148, 163, 184, 0.16)",
+        "block_background_fill": "#0b111d",
+        "block_border_color": "rgba(148, 163, 184, 0.14)",
+        "block_label_background_fill": "transparent",
+        "block_label_text_color": "#b8c4d6",
+        "block_title_text_color": "#b8c4d6",
+        "block_info_text_color": "#93a0b5",
+        "input_background_fill": "#070b14",
+        "input_border_color": "rgba(148, 163, 184, 0.22)",
+        "input_border_color_focus": "#2dd4bf",
+        "input_placeholder_color": "#6b778c",
+        "color_accent": "#2dd4bf",
+        "color_accent_soft": "rgba(45, 212, 191, 0.12)",
+        "link_text_color": "#5eead4",
+        "link_text_color_hover": "#99f6e4",
+        "checkbox_background_color": "#070b14",
+        "checkbox_background_color_selected": "#2dd4bf",
+        "checkbox_border_color": "rgba(148, 163, 184, 0.4)",
+        "checkbox_border_color_selected": "#2dd4bf",
+        "checkbox_label_background_fill": "transparent",
+        "checkbox_label_background_fill_hover": "transparent",
+        "checkbox_label_background_fill_selected": "transparent",
+        "checkbox_label_text_color": "#e6ecf5",
+        "button_primary_background_fill": "linear-gradient(100deg, #3b7bff, #22c3b0)",
+        "button_primary_background_fill_hover": "linear-gradient(100deg, #5a92ff, #3ddcc8)",
+        "button_primary_text_color": "#04121a",
+        "button_primary_border_color": "transparent",
+        "button_secondary_background_fill": "#0e1524",
+        "button_secondary_background_fill_hover": "#152036",
+        "button_secondary_text_color": "#e6ecf5",
+        "button_secondary_border_color": "rgba(148, 163, 184, 0.24)",
+        "table_even_background_fill": "#0b111d",
+        "table_odd_background_fill": "#0e1524",
+        "code_background_fill": "#0e1524",
+        "panel_background_fill": "#0b111d",
+        "shadow_drop": "none",
+        "shadow_drop_lg": "none",
+        "block_shadow": "none",
+    }
+    # Apply each value to light and dark mode; skip variables a Gradio
+    # version does not define so the theme never blocks start-up.
+    accepted = set(inspect.signature(theme.set).parameters)
+    settings = {**values, **{f"{key}_dark": value for key, value in values.items()}}
+    theme.set(**{key: value for key, value in settings.items() if key in accepted})
+    return theme
+
+
+theme = _build_theme()
+APP_CSS = read_asset("styles.css")
+APP_HEAD = page_head()
+
 
 with gr.Blocks(
-    title="StockLens Multi-Agent",
+    title="StockLens｜多 Agent 股市歷史資料分析",
     analytics_enabled=False,
+    fill_width=True,
 ) as demo:
-    gr.Markdown(
-        "# 📈 StockLens：多 Agent 股市歷史資料分析\n"
-        "上傳歷史股價資料，由 **Planner → Python 工具 → Analyst → Critic** "
-        "完成規劃、計算、解讀與檢查。每一步都保留可檢查紀錄。\n\n"
-        "`歷史資料分析`　`離線可用`　`Gemini 選用`　`非投資建議`",
-        elem_id="hero",
-    )
-    with gr.Row():
-        with gr.Column(scale=1):
-            csv_file = gr.File(
-                label="歷史股價 CSV（Date, Open, High, Low, Close, Volume）",
-                file_types=[".csv"],
-                type="filepath",
-                elem_id="csv-upload",
-            )
-            question_box = gr.Textbox(
-                label="想請 Agent 分析什麼？",
-                value="請整理這段期間的報酬、波動與最大回撤，並檢查結論是否超出資料。",
-                lines=3,
-                elem_id="question-box",
-            )
-            use_gemini_box = gr.Checkbox(
-                label="使用 Gemini 強化 Agent 文字（需 GEMINI_API_KEY）",
-                value=False,
-                elem_id="gemini-toggle",
-            )
-            analyze_button = gr.Button(
-                "開始多 Agent 分析",
-                variant="primary",
-                elem_id="analyze-button",
-            )
-            with gr.Row(elem_id="sample-actions"):
-                sample_button = gr.Button("載入範例資料")
-                gr.DownloadButton(
-                    "下載範例 CSV",
-                    value=str(ROOT / "sample_data" / "demo_stock.csv"),
+    # 01 Hero + 02 Workflow ---------------------------------------------------
+    gr.HTML(render_template("hero"), apply_default_css=False, js_on_load=None)
+    gr.HTML(render_template("workflow"), apply_default_css=False, js_on_load=None)
+
+    # 03 Workspace ------------------------------------------------------------
+    with gr.Column(elem_id="sl-workspace", elem_classes=["sl-section"]):
+        gr.HTML(
+            section_heading(
+                "03 / 分析工作區",
+                "上傳資料，交給 Agent 團隊",
+                "CSV 需包含 Date、Open、High、Low、Close、Volume。沒有資料？先載入範例試跑一次。",
+            ),
+            apply_default_css=False,
+            js_on_load=None,
+        )
+        with gr.Row(equal_height=False, elem_classes=["sl-work"]):
+            with gr.Column(scale=6, min_width=300, elem_classes=["sl-panel", "sl-panel--inputs"]):
+                csv_file = gr.File(
+                    label="歷史股價 CSV",
+                    file_types=[".csv"],
+                    type="filepath",
+                    elem_id="csv-upload",
                 )
-            gr.Markdown(
-                "Gemini API Key 請從 **Google AI Studio** 取得，不是 Hugging Face。"
-                "未設定金鑰時仍可用離線規則完成全部流程。測試可上傳 "
-                "`sample_data/demo_stock.csv`。"
+                question_box = gr.Textbox(
+                    label="想請 Agent 分析什麼？",
+                    value="請整理這段期間的報酬、波動與最大回撤，並檢查結論是否超出資料。",
+                    lines=3,
+                    max_lines=6,
+                    elem_id="question-box",
+                )
+                use_gemini_box = gr.Checkbox(
+                    label="使用 Gemini 強化 Agent 文字（需在 Space 設定 GEMINI_API_KEY）",
+                    value=False,
+                    elem_id="gemini-toggle",
+                )
+                analyze_button = gr.Button(
+                    "開始多 Agent 分析",
+                    variant="primary",
+                    elem_id="analyze-button",
+                )
+                with gr.Row(elem_id="sample-actions"):
+                    sample_button = gr.Button("載入範例資料", elem_id="sample-button", size="md")
+                    gr.DownloadButton(
+                        "下載範例 CSV",
+                        value=str(SAMPLE_CSV),
+                        elem_id="sample-download",
+                        size="md",
+                    )
+                gr.Markdown(
+                    "Gemini API Key 請從 **Google AI Studio** 取得，並設定為環境變數，"
+                    "不要貼在介面或程式碼中。未設定時仍可用離線規則完成全部流程。"
+                    "範例資料是合成資料，不代表任何真實股票。",
+                    elem_classes=["sl-hint"],
+                )
+            with gr.Column(scale=5, min_width=300, elem_classes=["sl-panel", "sl-panel--status"]):
+                pipeline_box = gr.HTML(
+                    render_pipeline(),
+                    elem_id="sl-pipeline",
+                    apply_default_css=False,
+                    js_on_load=None,
+                )
+                status_box = gr.Markdown(
+                    "**準備完成：** 請上傳 CSV 或載入範例資料，再開始分析。",
+                    elem_id="mode-card",
+                )
+
+    # 04 Results --------------------------------------------------------------
+    with gr.Column(elem_id="sl-results", elem_classes=["sl-section"]):
+        gr.HTML(
+            section_heading(
+                "04 / 分析成果",
+                "這段期間發生了什麼",
+                "所有數值由 Python 工具依上傳資料計算；圖表可縮放，滑鼠停留可看每日數值。",
+            ),
+            apply_default_css=False,
+            js_on_load=None,
+        )
+        kpi_box = gr.HTML(render_kpis(), elem_id="sl-kpis", apply_default_css=False, js_on_load=None)
+        with gr.Column(elem_classes=["sl-panel", "sl-panel--chart"]):
+            # The section heading names the chart; Gradio's label would cover the legend.
+            chart = gr.Plot(
+                label="收盤價、5 日 / 20 日均線與成交量",
+                show_label=False,
+                elem_id="sl-chart",
             )
-        with gr.Column(scale=2):
-            status_box = gr.Markdown(
-                "**準備完成：** 請上傳 CSV 或載入範例資料，再開始分析。",
-                elem_id="mode-card",
-            )
-            chart = gr.Plot(label="歷史圖表")
 
-    with gr.Tabs():
-        with gr.Tab("分析報告"):
-            report_box = gr.Markdown(label="多 Agent 報告")
-        with gr.Tab("執行紀錄"):
-            tool_trace = gr.JSON(label="工具與 Agent 執行紀錄")
-        with gr.Tab("系統說明"):
-            gr.Markdown(
-                """
-### 系統如何運作
+    # 05 Agent reports ---------------------------------------------------------
+    with gr.Column(elem_id="sl-reports", elem_classes=["sl-section"]):
+        gr.HTML(
+            section_heading(
+                "05 / Agent 報告",
+                "逐一檢查每個 Agent 寫了什麼",
+                "點選頁籤查看各 Agent 的實際輸出、整合報告與完整執行紀錄。",
+            ),
+            apply_default_css=False,
+            js_on_load=None,
+        )
+        with gr.Tabs(elem_id="sl-report-tabs", overflow_behavior="wrap"):
+            with gr.Tab("Planner 規劃", id="planner"):
+                plan_box = gr.Markdown(EMPTY_AGENT_TEXT, elem_classes=["sl-doc"])
+            with gr.Tab("Analyst 分析", id="analyst"):
+                analysis_box = gr.Markdown(EMPTY_AGENT_TEXT, elem_classes=["sl-doc"])
+            with gr.Tab("Critic 檢查", id="critic"):
+                critique_box = gr.Markdown(EMPTY_AGENT_TEXT, elem_classes=["sl-doc"])
+            with gr.Tab("最終報告", id="report"):
+                report_box = gr.Markdown(EMPTY_AGENT_TEXT, elem_classes=["sl-doc"])
+            with gr.Tab("執行紀錄", id="trace"):
+                tool_trace = gr.JSON(label="工具與 Agent 執行紀錄", open=True)
+            with gr.Tab("限制與免責", id="limits"):
+                gr.Markdown(LIMITS_MARKDOWN, elem_classes=["sl-doc"])
 
-1. **資料工具**先驗證 CSV 欄位、日期及 OHLC 數值。
-2. **Python 工具**計算報酬率、波動度、最大回撤與移動平均。
-3. **Planner**依照問題規劃分析重點。
-4. **Analyst**只根據工具結果進行解讀。
-5. **Critic**檢查是否過度推論或產生交易指示。
+    # 06 Footer ---------------------------------------------------------------
+    gr.HTML(render_template("footer"), apply_default_css=False, js_on_load=None)
 
-未設定 Gemini 時，三個 Agent 會使用可重現的離線規則，因此網站仍能完整展示流程。
-"""
-            )
+    # Events -------------------------------------------------------------------
+    def _lock_controls():
+        return (
+            gr.update(value="分析進行中…", interactive=False),
+            gr.update(interactive=False),
+        )
 
-    gr.Markdown(
-        "**免責聲明：本系統僅供課程展示、歷史資料分析與學習使用，"
-        "不構成投資建議或獲利保證。**",
-        elem_id="disclaimer",
-    )
+    def _unlock_controls():
+        return (
+            gr.update(value="開始多 Agent 分析", interactive=True),
+            gr.update(interactive=True),
+        )
+
     analyze_button.click(
+        _lock_controls,
+        outputs=[analyze_button, sample_button],
+        queue=False,
+    ).then(
         analyze_csv,
         inputs=[csv_file, question_box, use_gemini_box],
-        outputs=[report_box, chart, tool_trace, status_box],
+        outputs=[
+            pipeline_box,
+            kpi_box,
+            chart,
+            plan_box,
+            analysis_box,
+            critique_box,
+            report_box,
+            tool_trace,
+            status_box,
+        ],
+        # The pipeline panel is the progress indicator; Gradio's overlay would hide it.
+        show_progress="hidden",
+    ).then(
+        _unlock_controls,
+        outputs=[analyze_button, sample_button],
+        queue=False,
     )
     sample_button.click(
-        lambda: str(ROOT / "sample_data" / "demo_stock.csv"),
+        lambda: str(SAMPLE_CSV),
         outputs=csv_file,
     )
 
@@ -306,6 +537,7 @@ if __name__ == "__main__":
         "pwa": True,
         "theme": theme,
         "css": APP_CSS,
+        "head": APP_HEAD,
     }
     if os.getenv("PORT"):
         launch_options["server_port"] = int(os.environ["PORT"])
