@@ -31,6 +31,17 @@ def test_templates_load_and_inline_logo():
     assert "不構成投資建議" in hero
     workflow = render_template("workflow")
     assert workflow.count("data-card=") == 5
+    assert workflow.count("data-step-move=") == 2  # previous / next
+
+
+def test_nav_links_switch_between_the_five_pages():
+    hero = render_template("hero")
+    nav = hero.split('<nav class="sl-nav__links"', 1)[1].split("</nav>", 1)[0]
+    views = [part.split('"', 1)[0] for part in nav.split('data-view="')[1:]]
+    assert views == ["home", "workflow", "workspace", "results", "reports"]
+    # Each link keeps a real in-page href for the no-JavaScript long page.
+    for anchor in ("#sl-top", "#sl-workflow", "#sl-workspace", "#sl-results", "#sl-reports"):
+        assert f'href="{anchor}"' in nav
 
 
 def test_page_head_inlines_script():
@@ -74,11 +85,15 @@ def test_pipeline_reflects_given_states_only():
     running = render_pipeline({"tool": StageState("active", "計算中")}, "Python Tool 正在計算指標")
     assert "is-active" in running and 'aria-current="step"' in running
     assert "data-open-tab" not in running
+    assert "data-go-view" not in running
     done = render_pipeline(
         {key: StageState("done") for key in ("tool", "planner", "analyst", "critic", "report")},
         "完成",
     )
     assert done.count("data-open-tab") == 4  # planner, analyst, critic, report
+    # Once the report exists, buttons lead to the 成果 and 報告 pages.
+    assert 'data-go-view="results"' in done
+    assert 'data-go-view="reports"' in done
 
 
 def test_chart_has_four_traces():

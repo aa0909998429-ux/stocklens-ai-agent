@@ -487,47 +487,48 @@ footer.sl-never {
 }
 .sl-flow__io span { color: var(--sl-teal); }
 .sl-flow__io em { font-style: normal; color: var(--sl-muted); text-align: right; }
-.sl-flow__counter { display: none; }
+.sl-flow__controls { display: none; }
 
-/* Pinned mode — added by animations.js only when pinning works */
-.sl-flow.is-pinned { height: 480svh; padding-top: 0; }
-.sl-flow.is-pinned .sl-flow__pin {
-  position: sticky;
-  top: 0;
-  height: 100svh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding-top: var(--sl-nav-h);
-}
-.sl-flow.is-pinned .sl-flow__stage { display: grid; grid-template-areas: "card"; }
-.sl-flow.is-pinned .sl-flow__card {
+/* Stepper mode — added by animations.js: one card at a time, picked by the
+   rail or the previous / next buttons. */
+.sl-flow.is-stepper .sl-flow__stage { display: grid; grid-template-areas: "card"; }
+.sl-flow.is-stepper .sl-flow__card {
   grid-area: card;
   opacity: 0;
   visibility: hidden;
-  transform: translate3d(0, 28px, 0) scale(0.985);
-  transition: opacity 0.5s var(--sl-ease-swap), transform 0.6s var(--sl-ease), visibility 0s linear 0.5s;
+  transform: translate3d(0, 16px, 0) scale(0.99);
+  transition: opacity 0.35s var(--sl-ease-swap), transform 0.45s var(--sl-ease), visibility 0s linear 0.35s;
 }
-.sl-flow.is-pinned[data-step="0"] [data-card="0"],
-.sl-flow.is-pinned[data-step="1"] [data-card="1"],
-.sl-flow.is-pinned[data-step="2"] [data-card="2"],
-.sl-flow.is-pinned[data-step="3"] [data-card="3"],
-.sl-flow.is-pinned[data-step="4"] [data-card="4"] {
+.sl-flow.is-stepper[data-step="0"] [data-card="0"],
+.sl-flow.is-stepper[data-step="1"] [data-card="1"],
+.sl-flow.is-stepper[data-step="2"] [data-card="2"],
+.sl-flow.is-stepper[data-step="3"] [data-card="3"],
+.sl-flow.is-stepper[data-step="4"] [data-card="4"] {
   opacity: 1;
   visibility: visible;
   transform: none;
-  transition: opacity 0.5s var(--sl-ease-swap), transform 0.6s var(--sl-ease), visibility 0s;
+  transition: opacity 0.35s var(--sl-ease-swap), transform 0.45s var(--sl-ease), visibility 0s;
 }
-.sl-flow.is-pinned .sl-flow__counter {
-  display: block;
-  margin: 28px 0 0;
+/* No fade while the stepper sets itself up (animations.js adds .is-ready a
+   frame later), so the five cards never flash on top of each other. */
+.sl-flow.is-stepper:not(.is-ready) .sl-flow__card { transition: none !important; }
+.sl-flow.is-stepper .sl-flow__controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+  margin-top: 24px;
+}
+.sl-flow__controls .sl-btn:disabled { opacity: 0.4; cursor: default; }
+.sl-flow__counter {
+  margin: 0;
   font-size: 12px;
   letter-spacing: 0.16em;
   color: var(--sl-muted);
 }
-.sl-flow.is-pinned .sl-flow__now { color: var(--sl-text); }
+.sl-flow__now { color: var(--sl-text); }
 /* Static list mode: the rail is just an index */
-.sl-flow:not(.is-pinned) .sl-flow__fill { transform: none; }
+.sl-flow:not(.is-stepper) .sl-flow__fill { transform: none; }
 
 /* 4. Workspace ------------------------------------------------------------- */
 .sl-work { gap: 20px !important; align-items: stretch !important; }
@@ -1066,8 +1067,8 @@ footer.sl-never {
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .js [data-reveal] { opacity: 1; transform: none; transition: none; }
-  .sl-flow.is-pinned .sl-flow__card,
-  .sl-flow.is-pinned [data-card] { transition: none !important; transform: none !important; }
+  .sl-flow.is-stepper .sl-flow__card,
+  .sl-flow.is-stepper [data-card] { transition: none !important; transform: none !important; }
   .sl-pipe__item.is-active .sl-pipe__num { animation: none; }
   #analyze-button:disabled::after { animation: none; width: 100%; opacity: 0.5; }
   .sl-hero__scroll span { animation: none; }
@@ -1089,9 +1090,25 @@ footer.sl-never {
 }
 
 @media (max-width: 760px) {
-  :root { --sl-nav-h: 56px; }
-  .sl-nav__links { display: none; }
-  .sl-nav__cta { margin-left: auto; }
+  /* Nav on phones: brand + CTA on the first row, the five pages on the second */
+  :root { --sl-nav-h: 104px; }
+  .sl-nav {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: 54px 46px;
+    align-items: center;
+    row-gap: 0;
+  }
+  .sl-nav__links {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 4px;
+    align-self: start;
+  }
+  .sl-nav__links a { text-align: center; padding: 8px 0; min-height: 38px; }
   .sl-br-m { display: inline; }
   .sl-hero { padding-bottom: 88px; }
   .sl-hero__title { font-size: clamp(42px, 12vw, 56px); }
@@ -1109,19 +1126,17 @@ footer.sl-never {
 
   /* Workflow on phones: horizontal step index above a single card */
   .sl-flow__body { grid-template-columns: 1fr; gap: 16px; }
-  .sl-flow.is-pinned { height: 420svh; }
-  .sl-flow.is-pinned .sl-flow__pin { justify-content: flex-start; padding-top: calc(var(--sl-nav-h) + 20px); }
-  .sl-flow.is-pinned .sl-flow__head { margin-bottom: 18px; }
-  .sl-flow.is-pinned .sl-h2 { font-size: 24px; }
-  .sl-flow.is-pinned .sl-flow__rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
-  .sl-flow.is-pinned .sl-flow__track { left: 10%; right: 10%; top: 15px; bottom: auto; width: auto; height: 2px; }
-  .sl-flow.is-pinned .sl-flow__fill { transform-origin: left; transform: scaleX(var(--flow-p, 1)); }
-  .sl-flow.is-pinned .sl-flow__step { grid-template-columns: 1fr; justify-items: center; text-align: center; padding: 0 0 6px; row-gap: 6px; }
-  .sl-flow.is-pinned .sl-flow__step > span { grid-row: auto; width: 40px; }
-  .sl-flow.is-pinned .sl-flow__step b { font-size: 11.5px; line-height: 1.2; }
-  .sl-flow.is-pinned .sl-flow__step small { display: none; }
-  .sl-flow.is-pinned .sl-flow__step[aria-current="step"] { background: transparent; }
-  .sl-flow.is-pinned .sl-flow__counter { margin-top: 16px; }
+  .sl-flow.is-stepper .sl-flow__head { margin-bottom: 18px; }
+  .sl-flow.is-stepper .sl-h2 { font-size: 24px; }
+  .sl-flow.is-stepper .sl-flow__rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .sl-flow.is-stepper .sl-flow__track { left: 10%; right: 10%; top: 15px; bottom: auto; width: auto; height: 2px; }
+  .sl-flow.is-stepper .sl-flow__fill { transform-origin: left; transform: scaleX(var(--flow-p, 1)); }
+  .sl-flow.is-stepper .sl-flow__step { grid-template-columns: 1fr; justify-items: center; text-align: center; padding: 0 0 6px; row-gap: 6px; }
+  .sl-flow.is-stepper .sl-flow__step > span { grid-row: auto; width: 40px; }
+  .sl-flow.is-stepper .sl-flow__step b { font-size: 11.5px; line-height: 1.2; }
+  .sl-flow.is-stepper .sl-flow__step small { display: none; }
+  .sl-flow.is-stepper .sl-flow__step[aria-current="step"] { background: transparent; }
+  .sl-flow.is-stepper .sl-flow__controls { justify-content: space-between; margin-top: 16px; }
   .sl-flow__card > p:not(.sl-flow__kicker) { font-size: 14px; line-height: 1.7; }
   .sl-flow__io li { flex-direction: column; gap: 2px; }
   .sl-flow__io em { text-align: left; }
@@ -1144,8 +1159,51 @@ footer.sl-never {
   .sl-embedded .sl-hero { min-height: 640px !important; }
 }
 
+/* Pages (views) ------------------------------------------------------------
+   animations.js puts .sl-views and data-sl-view on <html>; only the chosen
+   section is shown and the nav bar switches between them. Like .sl-embedded,
+   these rules live outside the Gradio scope prefix, so they use !important. */
+html.sl-views:not([data-sl-view="home"]) #sl-top,
+html.sl-views:not([data-sl-view="workflow"]) #sl-workflow,
+html.sl-views:not([data-sl-view="workspace"]) #sl-workspace,
+html.sl-views:not([data-sl-view="results"]) #sl-results,
+html.sl-views:not([data-sl-view="reports"]) #sl-reports { display: none !important; }
+html.sl-views .sl-hero__scroll { display: none !important; }
+/* A page swap starts at the top: no smooth scrolling between pages. */
+html.sl-views { scroll-behavior: auto !important; }
+/* The nav keeps its solid bar on every page. */
+html.sl-views .sl-nav {
+  background: rgba(5, 7, 13, 0.82);
+  border-bottom-color: var(--sl-line);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+/* Each page starts just below the fixed nav (two rows tall on phones).
+   Ids, so these beat the scoped `.sl-section { padding: … !important }`. */
+html.sl-views #sl-workflow,
+html.sl-views #sl-workspace,
+html.sl-views #sl-results,
+html.sl-views #sl-reports {
+  padding-top: max(calc(var(--sl-nav-h) + 28px), clamp(56px, 7vw, 96px)) !important;
+}
+/* Short pages still push the footer to the bottom of the window. */
+html.sl-views:not(.sl-embedded) #sl-workflow,
+html.sl-views:not(.sl-embedded) #sl-workspace,
+html.sl-views:not(.sl-embedded) #sl-results,
+html.sl-views:not(.sl-embedded) #sl-reports { min-height: calc(100svh - 120px); }
+.sl-nav__links a[aria-current="page"] {
+  color: var(--sl-text) !important;
+  background: rgba(45, 212, 191, 0.12);
+  box-shadow: inset 0 -2px 0 var(--sl-teal);
+}
+#sl-top:focus, #sl-workflow:focus, #sl-workspace:focus, #sl-results:focus, #sl-reports:focus { outline: none; }
+
+/* "查看分析成果 / 查看 Agent 報告" under the finished pipeline */
+.sl-pipe__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.sl-pipe__actions .sl-btn { flex: 1 1 auto; justify-content: center; }
+
 @media (max-height: 700px) and (min-width: 761px) {
-  .sl-flow.is-pinned .sl-flow__head { margin-bottom: 16px; }
-  .sl-flow.is-pinned .sl-h2 { font-size: 28px; }
+  .sl-flow.is-stepper .sl-flow__head { margin-bottom: 16px; }
+  .sl-flow.is-stepper .sl-h2 { font-size: 28px; }
   .sl-flow__step { padding-block: 6px; }
 }

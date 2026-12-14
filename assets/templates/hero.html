@@ -1,13 +1,18 @@
-<!-- 01 Hero. Static markup; {{LOGO}} is replaced by assets/logo.svg in stocklens.ui. -->
+<!--
+  01 Nav + Hero. Static markup; {{LOGO}} is replaced by assets/logo.svg in stocklens.ui.
+  Each [data-view] link switches to one page section (assets/animations.js shows only
+  that section). Without JavaScript the hrefs are ordinary in-page anchors.
+-->
 <header class="sl-nav" id="sl-nav">
-  <a class="sl-nav__brand" href="#sl-top" data-scroll aria-label="StockLens 回到頂端">{{LOGO}}<span>StockLens</span></a>
-  <nav class="sl-nav__links" aria-label="頁面區段">
-    <a href="#sl-workflow" data-scroll>流程</a>
-    <a href="#sl-workspace" data-scroll>分析</a>
-    <a href="#sl-results" data-scroll>成果</a>
-    <a href="#sl-reports" data-scroll>報告</a>
+  <a class="sl-nav__brand" href="#sl-top" data-view="home" aria-label="StockLens 首頁">{{LOGO}}<span>StockLens</span></a>
+  <nav class="sl-nav__links" aria-label="頁面">
+    <a href="#sl-top" data-view="home">首頁</a>
+    <a href="#sl-workflow" data-view="workflow">流程</a>
+    <a href="#sl-workspace" data-view="workspace">分析</a>
+    <a href="#sl-results" data-view="results">成果</a>
+    <a href="#sl-reports" data-view="reports">報告</a>
   </nav>
-  <a class="sl-nav__cta" href="#sl-workspace" data-scroll>開始分析</a>
+  <a class="sl-nav__cta" href="#sl-workspace" data-view="workspace">開始分析</a>
 </header>
 
 <section class="sl-hero" id="sl-top" aria-labelledby="sl-hero-title">
@@ -42,8 +47,8 @@
         再交給 Planner、Analyst、Critic 規劃、解讀與互相檢查。每一步的輸入與輸出都留下紀錄。
       </p>
       <div class="sl-hero__actions">
-        <a class="sl-btn sl-btn--primary" href="#sl-workspace" data-scroll>開始分析<span aria-hidden="true">→</span></a>
-        <a class="sl-btn sl-btn--ghost" href="#sl-workflow" data-scroll>看它怎麼運作</a>
+        <a class="sl-btn sl-btn--primary" href="#sl-workspace" data-view="workspace">開始分析<span aria-hidden="true">→</span></a>
+        <a class="sl-btn sl-btn--ghost" href="#sl-workflow" data-view="workflow">看它怎麼運作</a>
       </div>
       <p class="sl-hero__note" role="note">僅供教學與歷史資料分析，不構成投資建議。</p>
     </div>
@@ -68,7 +73,8 @@
     </ol>
   </div>
 
-  <a class="sl-hero__scroll" href="#sl-workflow" data-scroll aria-label="往下看工作流程">
+  <!-- Scroll cue for the no-JavaScript long page; hidden once views are on. -->
+  <a class="sl-hero__scroll" href="#sl-workflow" aria-label="往下看工作流程">
     <span></span>
   </a>
 </section>

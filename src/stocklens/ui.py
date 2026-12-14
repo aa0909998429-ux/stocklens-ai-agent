@@ -222,10 +222,22 @@ def render_pipeline(
             f"{status}"
             "</li>"
         )
+    # Once the report exists, point to the pages that show it (handled in animations.js).
+    actions = ""
+    if states.get("report", StageState()).state == "done":
+        actions = (
+            '<div class="sl-pipe__actions">'
+            '<button type="button" class="sl-btn sl-btn--primary sl-btn--sm" data-go-view="results">'
+            '查看分析成果<span aria-hidden="true">→</span></button>'
+            '<button type="button" class="sl-btn sl-btn--ghost sl-btn--sm" data-go-view="reports">'
+            "查看 Agent 報告</button>"
+            "</div>"
+        )
     return (
         '<div class="sl-pipe" role="status" aria-live="polite">'
         f'<p class="sl-pipe__headline">{escape(headline)}</p>'
         f'<ol class="sl-pipe__list">{"".join(items)}</ol>'
+        f"{actions}"
         "</div>"
     )
 
