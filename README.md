@@ -1,3 +1,16 @@
+---
+title: StockLens Multi-Agent
+emoji: 📈
+colorFrom: blue
+colorTo: indigo
+sdk: gradio
+sdk_version: 6.31.0
+app_file: app.py
+python_version: "3.12"
+pinned: false
+license: mit
+---
+
 # StockLens：AI 股市歷史資料分析 Agent
 
 StockLens 是一個以 **Multi-Agent、Tool Use 與 Planning** 為核心的課程期末專案。使用者上傳歷史股價 CSV 並輸入問題後，Planner、Analyst、Critic 三個 Agent 會依序規劃、解讀與檢查；報酬、移動平均、波動度與最大回撤則由 Python 工具實際計算。Gradio 會同時顯示圖表、報告和每一步執行紀錄。
@@ -49,6 +62,23 @@ python app.py
 ```
 
 執行後開啟終端機顯示的本機 Gradio 網址。
+
+## 部署成公開動態網站
+
+本專案已包含 Hugging Face Spaces 所需的 Gradio metadata，可直接部署成會執行 Python 分析工具的動態網站：
+
+1. 在 Hugging Face 建立新的 **Gradio Space**。
+2. 將這個 repository 的檔案推送或上傳到 Space。
+3. 若要使用 Gemini，到 Space 的 `Settings → Variables and secrets` 新增 Secret：`GEMINI_API_KEY`。
+4. 等待 Space 安裝 `requirements.txt`，完成後即可取得公開網址。
+
+也可以在專案目錄執行官方 Gradio 部署指令：
+
+```bash
+gradio deploy
+```
+
+請勿把 Gemini API Key 寫進 README、程式碼或 GitHub。未設定 Secret 時，網站仍會使用離線多 Agent 規則正常運作。
 
 ## Gemini API Key（選用）
 
