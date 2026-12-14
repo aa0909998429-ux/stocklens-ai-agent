@@ -606,10 +606,151 @@ def build_risk_chart(path: pd.DataFrame) -> go.Figure:
     return figure
 
 
-def build_price_chart(enriched: pd.DataFrame) -> go.Figure:
+AMBER = "#fbbf24"
+_FONT = "Inter, 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif"
+_AXIS = dict(
+    gridcolor=GRID,
+    zeroline=False,
+    linecolor="rgba(148, 163, 184, 0.2)",
+    tickfont=dict(color=MUTED, size=11),
+    automargin=True,
+)
+
+
+def _dark_layout(figure: go.Figure, height: int, **extra: Any) -> None:
+    figure.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family=_FONT, color=TEXT, size=12),
+        hoverlabel=dict(bgcolor="#0d1424", bordercolor="rgba(148, 163, 184, 0.35)", font=dict(color=TEXT, size=12)),
+        height=height,
+        margin=dict(l=8, r=8, t=24, b=8),
+        **extra,
+    )
+
+
+MONTHLY_LIST_MAX = 12  # up to this many months: one row per month (reads on phones too)
+
+
+def build_monthly_chart(months: pd.DataFrame) -> go.Figure:
+    """Month-by-month returns as coloured cells.
+
+    Up to ``MONTHLY_LIST_MAX`` months: one row per month, oldest on top.
+    Longer histories: a calendar grid, one row per year and one column per month.
+    ``months`` is the frame from ``stocklens.analysis.monthly_returns``.
+    """
+
+    def cell_text(row) -> str:
+        return f"{row.ReturnPct:+.1f}%" + ("＊" if row.FromFirstDay else "")
+
+    if len(months) <= MONTHLY_LIST_MAX:
+        values = [[row.ReturnPct] for row in months.itertuples()]
+        texts = [[cell_text(row)] for row in months.itertuples()]
+        x_labels = ["當月漲跌"]
+        y_labels = [f"{row.Year}/{row.MonthNumber:02d}" for row in months.itertuples()]
+        height = max(360, 48 + 36 * len(months))
+        font_size = 13
+    else:
+        years = sorted(months["Year"].unique())
+        x_labels = [str(number) for number in range(1, 13)]
+        y_labels = [f"{year}" for year in years]
+        values = [[None] * 12 for _ in years]
+        texts = [[""] * 12 for _ in years]
+        for row in months.itertuples():
+            y, x = years.index(row.Year), row.MonthNumber - 1
+            values[y][x] = row.ReturnPct
+            texts[y][x] = cell_text(row)
+        height = max(360, 96 + 48 * len(years))
+        font_size = 10
+    limit = max(1.0, float(months["ReturnPct"].abs().max()))
+    figure = go.Figure(
+        go.Heatmap(
+            z=values,
+            x=x_labels,
+            y=y_labels,
+            text=texts,
+            texttemplate="%{text}",
+            textfont=dict(color=TEXT, size=font_size),
+            zmin=-limit,
+            zmax=limit,
+            zmid=0,
+            colorscale=[[0, "rgba(244, 113, 133, 0.85)"], [0.5, "rgba(30, 41, 59, 0.9)"], [1, "rgba(45, 212, 191, 0.85)"]],
+            showscale=False,
+            xgap=4,
+            ygap=4,
+            hovertemplate=(
+                "%{y}：%{z:+.2f}%<extra></extra>"
+                if len(months) <= MONTHLY_LIST_MAX
+                else "%{y} 年 %{x} 月：%{z:+.2f}%<extra></extra>"
+            ),
+            hoverongaps=False,
+        )
+    )
+    _dark_layout(figure, height=height)
+    figure.update_xaxes(**_AXIS, side="top", showgrid=False, fixedrange=True)
+    figure.update_yaxes(**_AXIS, showgrid=False, autorange="reversed", fixedrange=True)
+    return figure
+
+
+def build_distribution_chart(path: pd.DataFrame, threshold: float = 3.0) -> go.Figure:
+    """How many days fell into each daily-return bucket; beyond ±threshold highlighted.
+
+    ``path`` is the frame from ``stocklens.analysis.price_path_series``.
+    """
+
+    returns = path["DailyReturnPct"].dropna()
+    step = 0.5
+    reach = max(threshold + step, math.ceil(float(returns.abs().max()) / step) * step)
+    edges = [round(-reach + step * index, 4) for index in range(int(2 * reach / step) + 1)]
+    counts = pd.cut(returns, bins=edges, include_lowest=True, right=False).value_counts(sort=False)
+    lefts, rights = edges[:-1], edges[1:]
+    colors = []
+    for left, right in zip(lefts, rights):
+        if right <= -threshold:
+            colors.append("rgba(244, 113, 133, 0.85)")
+        elif left >= threshold:
+            colors.append("rgba(45, 212, 191, 0.85)")
+        else:
+            colors.append("rgba(148, 163, 184, 0.45)")
+    figure = go.Figure(
+        go.Bar(
+            x=[(left + right) / 2 for left, right in zip(lefts, rights)],
+            y=counts.to_numpy(),
+            width=step * 0.9,
+            marker=dict(color=colors, line=dict(width=0)),
+            customdata=[[left, right] for left, right in zip(lefts, rights)],
+            hovertemplate="單日漲跌 %{customdata[0]:+.1f}%～%{customdata[1]:+.1f}%：%{y} 天<extra></extra>",
+        )
+    )
+    for edge in (-threshold, threshold):
+        figure.add_vline(x=edge, line=dict(color="rgba(148,163,184,0.5)", width=1, dash="dot"))
+    big = int((returns.abs() >= threshold).sum())
+    figure.add_annotation(
+        x=1,
+        y=1,
+        xref="paper",
+        yref="paper",
+        xanchor="right",
+        yanchor="top",
+        showarrow=False,
+        align="right",
+        text=f"超過 ±{threshold:g}%：{big} 天 / 共 {len(returns)} 天",
+        font=dict(color=TEXT, size=12),
+        bgcolor="#0d1424",
+        bordercolor="rgba(148, 163, 184, 0.35)",
+    )
+    _dark_layout(figure, height=360, showlegend=False, bargap=0.1)
+    figure.update_xaxes(**_AXIS, ticksuffix="%", title_text="單日漲跌", title_font=dict(color=MUTED, size=11))
+    figure.update_yaxes(**_AXIS, title_text="天數", title_font=dict(color=MUTED, size=11), rangemode="tozero")
+    return figure
+
+
+def build_price_chart(enriched: pd.DataFrame, spikes: pd.DataFrame | None = None) -> go.Figure:
     """Dark price / moving-average / volume chart.
 
-    ``enriched`` is the frame returned by ``add_moving_averages(data, (5, 20))``.
+    ``enriched`` is the frame returned by ``add_moving_averages(data, (5, 20))``;
+    ``spikes`` (from ``stocklens.analysis.volume_spikes``) marks heavy-volume days.
     """
 
     figure = make_subplots(
@@ -674,6 +815,21 @@ def build_price_chart(enriched: pd.DataFrame) -> go.Figure:
         row=2,
         col=1,
     )
+    if spikes is not None and not spikes.empty:
+        figure.add_trace(
+            go.Scatter(
+                x=spikes["Date"],
+                y=spikes["Volume"],
+                name="爆量日",
+                mode="markers",
+                marker=dict(symbol="triangle-down", size=10, color=AMBER, line=dict(width=0)),
+                customdata=spikes[["Ratio"]].to_numpy(),
+                hovertemplate="約平常的 %{customdata[0]:.1f} 倍<extra>爆量日</extra>",
+                cliponaxis=False,
+            ),
+            row=2,
+            col=1,
+        )
     figure.update_layout(
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
@@ -723,6 +879,8 @@ __all__ = [
     "PIPELINE_STAGES",
     "StageState",
     "build_compare_chart",
+    "build_distribution_chart",
+    "build_monthly_chart",
     "build_price_chart",
     "build_risk_chart",
     "render_compare_card",

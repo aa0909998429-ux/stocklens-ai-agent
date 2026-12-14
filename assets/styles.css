@@ -895,6 +895,24 @@ footer.sl-never {
   color: var(--sl-muted, #93a0b5);
   pointer-events: none;
 }
+#sl-monthly-chart, #sl-distribution-chart { position: relative; min-height: 300px; background: transparent !important; border: 0 !important; }
+#sl-monthly-chart .js-plotly-plot, #sl-monthly-chart .plot-container,
+#sl-distribution-chart .js-plotly-plot, #sl-distribution-chart .plot-container { width: 100% !important; }
+#sl-monthly-chart:not(:has(.js-plotly-plot))::after,
+#sl-distribution-chart:not(:has(.js-plotly-plot))::after {
+  position: absolute;
+  left: 0; right: 0; top: calc(50% + 28px); /* below Gradio's empty-plot icon */
+  padding: 0 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--sl-muted, #93a0b5);
+  pointer-events: none;
+}
+#sl-monthly-chart:not(:has(.js-plotly-plot))::after { content: "完成分析後，這裡會把每個月的漲跌排成月曆格子。"; }
+#sl-distribution-chart:not(:has(.js-plotly-plot))::after { content: "完成分析後，這裡會統計每天漲跌落在哪個範圍，以及幾天超過 ±3%。"; }
+#sl-pattern-row { gap: clamp(16px, 2vw, 24px) !important; align-items: stretch; }
+#sl-pattern-row > .column { min-width: 0 !important; }
+#period-row { gap: 12px !important; }
 #sl-risk-chart:not(:has(.js-plotly-plot))::after {
   content: "完成分析後，這裡會顯示每天漲跌幅與距離高點的回落幅度。";
   position: absolute;
@@ -1101,7 +1119,10 @@ footer.sl-never {
   .sl-hero__ticks { display: none; }
   #sl-chart .modebar-container,
   #sl-risk-chart .modebar-container,
+  #sl-monthly-chart .modebar-container,
+  #sl-distribution-chart .modebar-container,
   #sl-compare-chart .modebar-container { display: none !important; } /* overlaps the legend on phones */
+  #sl-pattern-row { flex-direction: column !important; }
 
   /* Workflow on phones: horizontal step index above a single card */
   .sl-flow__body { grid-template-columns: 1fr; gap: 16px; }
