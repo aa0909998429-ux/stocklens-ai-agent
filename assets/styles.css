@@ -726,6 +726,189 @@ footer.sl-never {
 .sl-panel--chart { padding: clamp(10px, 1.6vw, 20px) !important; }
 #sl-chart { min-height: 300px; background: transparent !important; border: 0 !important; }
 #sl-chart .js-plotly-plot, #sl-chart .plot-container { width: 100% !important; }
+#sl-risk-chart { min-height: 300px; background: transparent !important; border: 0 !important; }
+#sl-risk-chart .js-plotly-plot, #sl-risk-chart .plot-container { width: 100% !important; }
+
+/* Chart captions: what the chart shows, in plain words. */
+.sl-chart-title { margin: 28px 0 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.sl-chart-title b { font-size: 16px; color: var(--sl-text); }
+.sl-chart-title span { font-size: 13px; color: var(--sl-muted); }
+
+/* 「白話重點」 card: plain bullets beside two level meters. */
+.sl-plain {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  padding: clamp(18px, 2.4vw, 28px);
+  border-radius: 14px;
+  border: 1px solid var(--sl-line);
+  background: var(--sl-panel);
+}
+.sl-plain.is-empty { display: block; }
+.sl-plain__title { margin: 0 0 12px; font-size: 13px; letter-spacing: 0.14em; color: var(--sl-teal); font-family: var(--sl-mono); }
+.sl-plain__empty { margin: 0; color: var(--sl-muted); font-size: 14px; line-height: 1.6; }
+.sl-plain__list { margin: 0; padding: 0; list-style: none; display: grid; gap: 12px; }
+.sl-plain__list li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--sl-soft);
+}
+.sl-plain__list li::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0.72em;
+  width: 6px; height: 6px;
+  border-radius: 2px;
+  background: var(--sl-teal);
+}
+.sl-plain__list b { color: var(--sl-text); font-weight: 600; }
+.sl-plain__meters { display: grid; gap: 22px; align-content: start; }
+.sl-plain__note { margin: 0; font-size: 12px; line-height: 1.55; color: var(--sl-muted); }
+
+.sl-meter__head { margin: 0 0 10px; display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.sl-meter__head b { color: var(--sl-text); font-weight: 600; }
+.sl-meter__head span { color: var(--sl-text); white-space: nowrap; }
+.sl-meter__bar {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  /* four equal bands, calm to strong: one hue at rising strength */
+  background: linear-gradient(90deg,
+    rgba(45, 212, 191, 0.25) 0 25%,
+    rgba(45, 212, 191, 0.45) 25% 50%,
+    rgba(244, 113, 133, 0.5) 50% 75%,
+    rgba(244, 113, 133, 0.85) 75% 100%);
+}
+.sl-meter__mark {
+  position: absolute;
+  top: 50%;
+  width: 14px; height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--sl-text);
+  box-shadow: 0 0 0 3px var(--sl-ink);
+}
+.sl-meter__labels {
+  margin-top: 8px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  font-size: 12px;
+  color: var(--sl-muted);
+  text-align: center;
+}
+.sl-meter__caption { margin: 6px 0 0; font-size: 12px; color: var(--sl-muted); }
+@media (max-width: 860px) {
+  .sl-plain { grid-template-columns: 1fr; }
+  .sl-plain__list li { font-size: 14px; }
+}
+
+/* Data source switch and TWSE fields */
+#source-mode { background: transparent !important; border: 0 !important; padding: 0 !important; }
+#source-mode .wrap { gap: 8px !important; }
+#source-mode label {
+  border-radius: 999px !important;
+  border: 1px solid var(--sl-line-strong) !important;
+  padding: 8px 16px !important;
+  transition: border-color 200ms var(--sl-ease), background-color 200ms var(--sl-ease);
+}
+#source-mode label:has(input:checked) { border-color: rgba(45, 212, 191, 0.7) !important; background: rgba(45, 212, 191, 0.08) !important; }
+#source-mode label:focus-within { outline: 2px solid var(--sl-teal); outline-offset: 2px; }
+#csv-group, #twse-group { background: transparent !important; border: 0 !important; gap: 12px !important; }
+#month-row { gap: 12px !important; }
+/* gr.Group paints its inner wrapper as hairline separators; these groups are only show/hide containers. */
+#twse-group > .styler, #csv-group > .styler { background: transparent !important; gap: 12px !important; }
+#twse-group .sl-hint { padding: 0 !important; }
+.sl-compare__table tbody th { min-width: 10em; }
+@media (max-width: 640px) {
+  /* Phones: each row becomes a small labelled block instead of a clipped table. */
+  .sl-compare__table thead { display: none; }
+  .sl-compare__table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--sl-line);
+  }
+  .sl-compare__table tbody th { grid-column: 1 / -1; min-width: 0; padding: 0; border: 0; }
+  .sl-compare__table tbody td { padding: 0; border: 0; text-align: left; white-space: normal; }
+  .sl-compare__table tbody td::before {
+    content: attr(data-label);
+    display: block;
+    font-family: var(--sl-font);
+    font-size: 11px;
+    color: var(--sl-muted);
+  }
+}
+
+/* Comparison */
+#sl-compare-chart { min-height: 300px; background: transparent !important; border: 0 !important; }
+#sl-compare-chart .js-plotly-plot, #sl-compare-chart .plot-container { width: 100% !important; }
+#sl-compare-panel { margin-top: 16px; }
+.sl-compare { margin-top: 32px; }
+.sl-compare__table { display: grid; gap: 12px; align-content: start; min-width: 0; overflow-x: auto; }
+.sl-compare__table table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.sl-compare__table th, .sl-compare__table td {
+  padding: 10px 8px;
+  text-align: right;
+  border-bottom: 1px solid var(--sl-line);
+  white-space: nowrap;
+}
+.sl-compare__table thead th { font-size: 12px; font-weight: 500; color: var(--sl-muted); }
+.sl-compare__table th:first-child { text-align: left; }
+.sl-compare__table tbody th { font-weight: 600; color: var(--sl-text); white-space: normal; }
+.sl-compare__table td { color: var(--sl-text); font-variant-numeric: tabular-nums; }
+.sl-compare__table td small { margin-left: 6px; font-size: 11px; color: var(--sl-muted); }
+.sl-compare__table .is-up { color: var(--sl-teal); }
+.sl-compare__table .is-down { color: var(--sl-rose); }
+.sl-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; vertical-align: 0; }
+
+/* Report download */
+#report-actions { align-items: center; gap: 16px !important; margin-bottom: 20px; flex-wrap: wrap; }
+#report-download { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }
+#report-download, #report-download a, #report-download button {
+  border-radius: 999px !important;
+  min-height: 42px;
+  font-weight: 600 !important;
+}
+#report-download:not(:disabled):hover, #report-download button:not(:disabled):hover { border-color: rgba(45, 212, 191, 0.55) !important; }
+#report-download:disabled, #report-download button:disabled { opacity: 0.45; cursor: not-allowed; }
+#report-actions .sl-hint { flex: 1 1 260px; }
+
+/* Empty state before the first run: say what will appear instead of a blank frame. */
+#sl-chart, #sl-risk-chart, #sl-compare-chart { position: relative; }
+#sl-compare-chart:not(:has(.js-plotly-plot))::after {
+  content: "填入比較對象後，這裡會把每一檔都換算成「期初 100 元」畫在同一張圖上。";
+  position: absolute;
+  left: 0; right: 0; top: calc(50% + 28px);
+  padding: 0 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--sl-muted, #93a0b5);
+  pointer-events: none;
+}
+#sl-risk-chart:not(:has(.js-plotly-plot))::after {
+  content: "完成分析後，這裡會顯示每天漲跌幅與距離高點的回落幅度。";
+  position: absolute;
+  left: 0; right: 0; top: calc(50% + 28px);
+  padding: 0 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--sl-muted, #93a0b5);
+  pointer-events: none;
+}
+#sl-chart:not(:has(.js-plotly-plot))::after {
+  content: "完成分析後，這裡會顯示收盤價、5 日 / 20 日均線與成交量圖表。";
+  position: absolute;
+  left: 0; right: 0; top: calc(50% + 28px);
+  padding: 0 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--sl-muted, #93a0b5);
+  pointer-events: none;
+}
 
 /* 6. Reports --------------------------------------------------------------- */
 #sl-report-tabs { background: transparent !important; border: 0 !important; gap: 16px; }
@@ -894,7 +1077,9 @@ footer.sl-never {
   .sl-hero__actions .sl-btn { flex: 1 1 auto; justify-content: center; }
   .sl-hero__line { height: 40%; opacity: 0.5; }
   .sl-hero__ticks { display: none; }
-  #sl-chart .modebar-container { display: none !important; } /* overlaps the legend on phones */
+  #sl-chart .modebar-container,
+  #sl-risk-chart .modebar-container,
+  #sl-compare-chart .modebar-container { display: none !important; } /* overlaps the legend on phones */
 
   /* Workflow on phones: horizontal step index above a single card */
   .sl-flow__body { grid-template-columns: 1fr; gap: 16px; }

@@ -131,8 +131,13 @@ def build_historical_report(
     data_source: str,
     agent_outputs: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     limitations: Sequence[str] | None = None,
+    plain_points: Sequence[str] | None = None,
+    comparison_points: Sequence[str] | None = None,
 ) -> str:
     """Build a structured Markdown report from metrics and agent observations.
+
+    ``plain_points`` (optional) are plain-language bullets shown first, under
+    「白話重點」; like agent text they pass through the guardrail.
 
     All agent text is passed through :func:`apply_investment_guardrail`.
     ``data_source`` and the observed period are always shown so screenshots do
@@ -156,6 +161,15 @@ def build_historical_report(
         "",
         f"> **重要聲明：{DISCLAIMER}**",
         "",
+    ]
+    if plain_points:
+        lines.extend(["## 白話重點", ""])
+        for point in plain_points:
+            safe_point = apply_investment_guardrail(str(point).strip())
+            if safe_point:
+                lines.append(f"- {safe_point}")
+        lines.append("")
+    lines += [
         "## 資料範圍",
         "",
         f"- 資料來源：{source}",
@@ -170,6 +184,13 @@ def build_historical_report(
         f"- 年化歷史波動度：{_number(metrics, 'annualized_historical_volatility_percent'):.2f}%",
         f"- 最大歷史回撤：{_number(metrics, 'max_drawdown_percent'):.2f}%",
     ]
+
+    if comparison_points:
+        lines.extend(["", "## 多檔比較", ""])
+        for point in comparison_points:
+            safe_point = apply_investment_guardrail(str(point).strip())
+            if safe_point:
+                lines.append(f"- {safe_point}")
 
     normalized_outputs = _normalize_agent_outputs(agent_outputs)
     if normalized_outputs:

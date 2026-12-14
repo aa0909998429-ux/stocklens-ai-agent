@@ -72,6 +72,61 @@ def add_moving_averages(
     return frame
 
 
+def price_path_series(data: pd.DataFrame) -> pd.DataFrame:
+    """Daily return and distance-from-peak series used by the risk chart.
+
+    ``DailyReturnPct`` is the close-to-close change in percent (NaN on the
+    first day); ``DrawdownPct`` is how far each close sits below the highest
+    close so far, using the same definition as ``calculate_metrics``.
+    """
+
+    frame = validate_stock_data(data)
+    closes = frame["Close"]
+    return pd.DataFrame(
+        {
+            "Date": frame["Date"],
+            "Close": closes,
+            "DailyReturnPct": closes.pct_change() * 100,
+            "DrawdownPct": (closes / closes.cummax() - 1) * 100,
+        }
+    )
+
+
+def describe_price_path(data: pd.DataFrame) -> dict[str, float | int | str | bool]:
+    """Plain historical facts behind the headline metrics.
+
+    Counts of up/down days, the biggest single-day moves and the peak and
+    trough of the deepest drawdown.  Descriptive only: nothing here looks
+    beyond the last row of the input.
+    """
+
+    path = price_path_series(data)
+    returns = path["DailyReturnPct"].dropna()
+    dates = path["Date"].dt.date.map(lambda d: d.isoformat())
+    closes = path["Close"]
+
+    trough_index = int(path["DrawdownPct"].idxmin())
+    peak_index = int(closes.iloc[: trough_index + 1].idxmax())
+    recovered = bool(closes.iloc[trough_index:].max() >= closes.iloc[peak_index])
+
+    best_index = int(returns.idxmax())
+    worst_index = int(returns.idxmin())
+    return {
+        "up_days": int((returns > 0).sum()),
+        "down_days": int((returns < 0).sum()),
+        "flat_days": int((returns == 0).sum()),
+        "best_day_date": dates.iloc[best_index],
+        "best_day_return_percent": round(float(returns.loc[best_index]), 4),
+        "worst_day_date": dates.iloc[worst_index],
+        "worst_day_return_percent": round(float(returns.loc[worst_index]), 4),
+        "drawdown_peak_date": dates.iloc[peak_index],
+        "drawdown_peak_close": round(float(closes.iloc[peak_index]), 4),
+        "drawdown_trough_date": dates.iloc[trough_index],
+        "drawdown_trough_close": round(float(closes.iloc[trough_index]), 4),
+        "recovered_to_peak": recovered,
+    }
+
+
 def calculate_metrics(data: pd.DataFrame, trading_days: int = 252) -> dict[str, float | int | str]:
     """Calculate descriptive return, volatility and drawdown metrics."""
 

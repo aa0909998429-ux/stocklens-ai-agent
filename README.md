@@ -26,7 +26,8 @@ StockLens 是一個以 **Multi-Agent、Tool Use 與 Planning** 為核心的課�
 - [x] 串接可選用的 Gemini 文字生成與離線備援
 - [x] 建立 TWSE 最新每日市場快照資料層與檔案快取
 - [x] 加入投資建議文字防護與結構化報告
-- [ ] 加入雙股票比較與分析報告下載
+- [x] 輸入上市代號向證交所抓取歷史日資料（逐月快取、限速）
+- [x] 加入 2–3 檔比較（期初 100 元）與 HTML 分析報告下載
 
 目前版本不需要股票 API 或 Gemini Key，只要上傳 CSV 即可完成多 Agent 分析；Gemini 未設定或呼叫失敗時，會自動改用可重現的離線規則。
 
@@ -50,6 +51,8 @@ flowchart LR
 ```text
 Date,Open,High,Low,Close,Volume
 ```
+
+也可直接上傳臺灣證券交易所網站下載的「個股日成交資訊」CSV（`STOCK_DAY_*.csv`）：系統會自動辨識 UTF-8 或 Big5 編碼、略過標題列與檔尾說明，並把民國年日期（如 `115/12/01`）轉為西元年。
 
 `sample_data/demo_stock.csv` 是合成測試資料，不代表任何真實股票。
 
@@ -109,6 +112,8 @@ os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
 - 計算日波動度與年化歷史波動度
 - 計算最大回撤
 - 顯示 5 日及 20 日移動平均線
+- 用白話說明結果（例如「期初的 100 元，到期末約變成多少元」），並以量尺標示波動與回撤的本系統分級
+- 繪製「每天漲跌幅」與「距離之前最高點跌了多少」圖表
 - 顯示 Planner、Analyst、Critic 的輸出模式與執行紀錄
 - Gemini/API 失敗時自動改用離線規則
 - 過濾買進、賣出、目標價及保證獲利等不適當結論
@@ -126,7 +131,9 @@ os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
 | `run_multi_agent_analysis` | 執行 Planner、Analyst、Critic |
 | `build_historical_report` | 建立含來源、期間、限制與免責聲明的報告 |
 | `fetch_twse_snapshot` | 讀取 TWSE 最新每日市場快照（資料層） |
-| `compare_stocks` | 比較兩檔股票的歷史表現（規劃中） |
+| `fetch_twse_history` | 依代號與月份讀取證交所「個股日成交資訊」歷史日資料 |
+| `compare_series` | 將 2–3 檔資料對齊共同交易日，換算成期初 100 元並計算各自指標 |
+| `build_report_html` | 產生可離線開啟、含互動圖表的 HTML 報告 |
 
 ## 資料來源規劃
 
@@ -134,7 +141,15 @@ os.environ["GEMINI_API_KEY"] = userdata.get("GEMINI_API_KEY")
 
 - [臺灣證券交易所 OpenAPI](https://openapi.twse.com.tw/) 的 `STOCK_DAY_ALL` 最新每日市場快照
 
-該端點回傳最新每日市場快照，不是歷史時間序列或盤中即時報價；因此目前 Gradio 的歷史指標仍以 CSV 為主，不會拿單筆快照計算波動度或回撤。
+該端點回傳最新每日市場快照，不是歷史時間序列或盤中即時報價，因此不會拿單筆快照計算波動度或回撤。
+
+歷史分析可選擇：
+
+- 上傳 CSV（含證交所網站下載的 Big5 CSV）
+- 輸入上市代號：呼叫證交所「個股日成交資訊」（`/rwd/zh/afterTrading/STOCK_DAY`），每次一個月份、一次最多 12 個月。每個請求至少間隔 2 秒，已結束的月份會快取在 `.cache/`，本月資料每天最多重抓一次。這是收盤後的歷史日資料，不是即時報價；上櫃股票不在此介面內，請改用 CSV。
+- 比較對象：最多 2 檔上市代號，只用所有標的共同的交易日比較。
+
+價格為證交所公布的原始成交價，**未還原除權息**；配息或分割前後的價格跳動會反映在報酬與回撤上。
 
 ## 測試
 
