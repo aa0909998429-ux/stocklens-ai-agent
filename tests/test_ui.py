@@ -127,9 +127,20 @@ def test_analyze_csv_streams_real_stages(app_module, tmp_path, monkeypatch):
     first, last = frames[0][0], frames[-1][0]
     assert "is-active" in first and "Python Tool" in first
     assert last.count("is-done") == 5
-    plan, analysis, critique, report, trace, status, plain, risk, compare, compare_chart, download = frames[-1][3:]
+    (
+        plan, analysis, critique, report, trace, status, plain, risk, compare, compare_chart, download,
+        _monthly, _distribution,
+    ) = frames[-1][3:]
+    # The new charts arrive with the first metrics frame.
+    assert any(hasattr(frame[14], "data") and hasattr(frame[15], "data") for frame in frames)
+    assert any(item.get("name") == "describe_patterns" for item in trace)
+    assert "select_period" not in [item.get("name") for item in trace]
+    assert [item["step"] for item in trace if item["type"] == "tool"] == list(range(1, 6))
+    assert "**每個月**" in report and "**大波動日**" in report
     assert download["interactive"] is True and download["value"].endswith(".html")
-    assert Path(download["value"]).read_text(encoding="utf-8").count("<!DOCTYPE html>") == 1
+    exported = Path(download["value"]).read_text(encoding="utf-8")
+    assert exported.count("<!DOCTYPE html>") == 1
+    assert "每個月的漲跌" in exported and "單日漲跌分布" in exported
     assert plan and analysis and critique
     assert "StockLens 歷史資料分析報告" in report
     assert "## 白話重點" in report
@@ -239,6 +250,51 @@ def test_analyze_comparison_failure_does_not_stop_main_run(app_module, tmp_path,
     frames = list(app_module.analyze(app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "0050", "q", False))
     assert frames[-1][0].count("is-done") == 5
     assert any("比較資料無法取得" in str(frame[11]) for frame in frames)
+
+
+def test_analyze_with_custom_period_narrows_data_and_comparison(app_module, tmp_path, monkeypatch):
+    from stocklens import twse_history
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    monkeypatch.setattr(twse_history, "MIN_INTERVAL", 0)
+    loader = _fake_twse_loader({"0050": {"202601": [100 + i for i in range(25)]}})
+    real_iter = twse_history.iter_twse_history
+    calls = []
+
+    def fake_iter(*args, **kwargs):
+        calls.append(args[:3])
+        return real_iter(*args, json_loader=loader, **kwargs)
+
+    monkeypatch.setattr(app_module, "iter_twse_history", fake_iter)
+    frames = list(
+        app_module.analyze(
+            app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "0050", "q", False,
+            app_module.PERIOD_CUSTOM, "2026-01-05", "2026-01-20",
+        )
+    )
+    last = frames[-1]
+    report, trace = last[6], last[7]
+    assert "分析期間：自訂日期（2026-01-05～2026-01-20" in report
+    period_step = next(item for item in trace if item.get("name") == "select_period")
+    assert period_step["step"] == 2 and period_step["result"]["rows_after"] < period_step["result"]["rows_before"]
+    metrics = next(item for item in trace if item.get("name") == "calculate_metrics")["result"]
+    assert metrics["start_date"] == "2026-01-05" and metrics["end_date"] <= "2026-01-20"
+    # Comparison data is fetched only for the months of the chosen period.
+    assert calls == [("0050", "2026-01", "2026-01")]
+
+
+def test_analyze_rejects_too_short_period(app_module, tmp_path, monkeypatch):
+    import gradio as gr
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    frames = []
+    with pytest.raises(gr.Error, match="至少需要 5 天"):
+        for item in app_module.analyze(
+            app_module.SOURCE_CSV, str(SAMPLE), "", "", "", "", "q", False,
+            app_module.PERIOD_CUSTOM, "2026-01-05", "2026-01-06",
+        ):
+            frames.append(item)
+    assert "is-error" in frames[-1][0]
 
 
 def test_analyze_rejects_bad_compare_symbols(app_module):

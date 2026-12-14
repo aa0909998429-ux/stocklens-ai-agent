@@ -70,6 +70,14 @@ def _pct(value: float, digits: int = 1) -> str:
     return f"{abs(value):.{digits}f}%"
 
 
+def _signed(value: float, digits: int = 1) -> str:
+    return f"{value:+.{digits}f}%"
+
+
+def _month(value: Any) -> str:
+    return str(value).replace("-", "/") if value else "未知月份"
+
+
 def plain_points(metrics: Mapping[str, Any]) -> list[str]:
     """Short plain-language bullets, one idea each.  Missing numbers say so."""
 
@@ -147,7 +155,51 @@ def plain_points(metrics: Mapping[str, Any]) -> list[str]:
             f"跌最多是 {_date(metrics.get('worst_day_date'))}（-{_pct(worst)}）。"
         )
 
-    # 5. How much to trust these numbers
+    # 5. Month by month (only when the data spans at least two months)
+    months = metrics.get("months_covered")
+    best_month, worst_month = _num(metrics, "best_month_return_percent"), _num(metrics, "worst_month_return_percent")
+    if isinstance(months, int) and months >= 2 and best_month is not None and worst_month is not None:
+        points.append(
+            f"**每個月**：資料涵蓋 {months} 個月，{metrics.get('months_up', 0)} 個月收漲、"
+            f"{metrics.get('months_down', 0)} 個月收跌。"
+            f"表現最好的是 {_month(metrics.get('best_month'))}（{_signed(best_month)}），"
+            f"最差的是 {_month(metrics.get('worst_month'))}（{_signed(worst_month)}）。"
+            "第一個月從資料第一天算起。"
+        )
+
+    # 6. Days with a big move
+    big = metrics.get("big_move_days")
+    threshold = _num(metrics, "big_move_threshold_percent")
+    return_days = metrics.get("return_days")
+    if isinstance(big, int) and threshold is not None and isinstance(return_days, int) and return_days:
+        if big == 0:
+            points.append(f"**大波動日**：沒有任何一天單日漲跌超過 ±{threshold:g}%。")
+        else:
+            points.append(
+                f"**大波動日**：{return_days} 天裡有 {big} 天單日漲跌超過 ±{threshold:g}%"
+                f"（漲 {metrics.get('big_up_days', 0)} 天、跌 {metrics.get('big_down_days', 0)} 天），"
+                f"約占 {big / return_days * 100:.0f}%。這個比例越高，代表大起大落越常見。"
+            )
+
+    # 7. Unusually heavy trading
+    if metrics.get("volume_judged") and isinstance(metrics.get("volume_spike_days"), int):
+        count = metrics["volume_spike_days"]
+        window, multiple = metrics.get("volume_window_days", 20), metrics.get("volume_multiple", 2)
+        if count == 0:
+            points.append(f"**爆量日**：沒有哪一天的成交量超過前 {window} 天中位數的 {multiple:g} 倍。")
+        else:
+            examples = []
+            for spike in metrics.get("volume_spikes") or []:
+                move = spike.get("return_percent")
+                move_text = f"，當天 {_signed(move)}" if move is not None else ""
+                examples.append(f"{_date(spike.get('date'))}（約 {spike.get('ratio', 0):.1f} 倍{move_text}）")
+            sample = f"，最明顯的是 {'、'.join(examples)}" if examples else ""
+            points.append(
+                f"**爆量日**：有 {count} 天的成交量超過前 {window} 天中位數的 {multiple:g} 倍{sample}。"
+                "爆量只代表那天交易特別多，不代表之後會漲或跌。"
+            )
+
+    # 8. How much to trust these numbers
     if days is not None and days < SHORT_SAMPLE_DAYS:
         points.append(
             f"**要注意**：資料只有 {int(days)} 個交易日，樣本很短。"
@@ -164,12 +216,13 @@ def plain_plan(question: str) -> str:
         (
             f"你問的是：「{question}」",
             "",
-            "我會用 4 個簡單問題來回答：",
+            "我會用 5 個簡單問題來回答：",
             "",
             "1. **整段期間是漲還是跌？** 比較第一天和最後一天的收盤價。",
             "2. **平常每天晃多大？** 看每日漲跌的波動度，並換算成一年。",
             "3. **最慘的時候跌多深？** 找出從高點往下跌最多的一段（最大回撤）。",
-            "4. **有沒有說過頭？** 交給 Critic 檢查：只描述過去、不猜未來、不給買賣建議。",
+            "4. **有哪些特別的月份和日子？** 每個月的漲跌、單日漲跌超過 ±3% 的天數、成交量特別大的日子。",
+            "5. **有沒有說過頭？** 交給 Critic 檢查：只描述過去、不猜未來、不給買賣建議。",
         )
     )
 
