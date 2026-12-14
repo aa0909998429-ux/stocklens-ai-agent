@@ -282,10 +282,11 @@ footer.sl-never {
   max-width: var(--sl-max);
   margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.8fr);
-  gap: clamp(32px, 6vw, 88px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
 }
+/* One column: the four roles live on the 流程 page, not repeated here. */
+.sl-hero__copy { max-width: 860px; }
 .sl-hero__title {
   margin: 0;
   font-size: clamp(44px, 7vw, 92px);
@@ -322,46 +323,6 @@ footer.sl-never {
   color: var(--sl-soft);
 }
 
-.sl-roster {
-  position: relative;
-  list-style: none;
-  margin: 0;
-  padding: 8px 0;
-  display: grid;
-  gap: 10px;
-}
-.sl-roster::before {
-  /* the thread connecting the four roles */
-  content: "";
-  position: absolute;
-  left: 23px; top: 30px; bottom: 30px;
-  width: 1px;
-  background: linear-gradient(var(--sl-blue), var(--sl-teal), var(--sl-violet));
-  opacity: 0.6;
-}
-.sl-roster__item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 14px 16px 14px 0;
-  border-bottom: 1px solid var(--sl-line);
-}
-.sl-roster__item:last-child { border-bottom: 0; }
-.sl-roster__num {
-  flex: none;
-  width: 47px; height: 30px;
-  display: grid; place-items: center;
-  font-family: var(--sl-mono);
-  font-size: 12px;
-  color: var(--sl-teal);
-  background: var(--sl-ink);
-  border: 1px solid rgba(45, 212, 191, 0.35);
-  border-radius: 6px;
-  position: relative;
-}
-.sl-roster__item strong { display: block; font-size: 16px; color: var(--sl-text); font-weight: 650; }
-.sl-roster__item small { display: block; margin-top: 2px; font-size: 13px; color: var(--sl-muted); }
 
 .sl-hero__scroll {
   position: absolute;
@@ -1055,7 +1016,6 @@ footer.sl-never {
   .sl-hero__copy > :nth-child(3) { animation-delay: 0.16s; }
   .sl-hero__copy > :nth-child(4) { animation-delay: 0.24s; }
   .sl-hero__copy > :nth-child(5) { animation-delay: 0.32s; }
-  .sl-roster__item { animation: sl-rise 0.8s var(--sl-ease) both; animation-delay: calc(0.35s + var(--i) * 0.09s); }
   .sl-hero__path { animation: sl-draw 2.4s cubic-bezier(0.65, 0, 0.35, 1) 0.2s both; }
   .sl-hero__area { animation: sl-fade 1.6s ease 1.4s both; }
   .sl-hero__ticks { animation: sl-scan 9s linear 2.6s infinite; }
@@ -1080,10 +1040,6 @@ footer.sl-never {
 
 /* Responsive --------------------------------------------------------------- */
 @media (max-width: 1024px) {
-  .sl-hero__inner { grid-template-columns: 1fr; }
-  .sl-roster { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
-  .sl-roster::before { display: none; }
-  .sl-roster__item:nth-last-child(2) { border-bottom: 0; }
   .sl-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sl-footer__inner { grid-template-columns: 1fr 1fr; }
   .sl-footer__brand { grid-column: 1 / -1; }
@@ -1112,8 +1068,6 @@ footer.sl-never {
   .sl-br-m { display: inline; }
   .sl-hero { padding-bottom: 88px; }
   .sl-hero__title { font-size: clamp(42px, 12vw, 56px); }
-  .sl-roster { grid-template-columns: 1fr; }
-  .sl-roster__item:nth-last-child(2) { border-bottom: 1px solid var(--sl-line); }
   .sl-hero__actions .sl-btn { flex: 1 1 auto; justify-content: center; }
   .sl-hero__line { height: 40%; opacity: 0.5; }
   .sl-hero__ticks { display: none; }
