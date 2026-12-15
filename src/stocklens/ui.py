@@ -444,19 +444,24 @@ def render_compare_card(comparison: Any | None = None, message: str | None = Non
         trend = "up" if change >= 0 else "down"
         color = SERIES_COLORS[index % len(SERIES_COLORS)]
         annual = float(m["annualized_historical_volatility_percent"])
+        raw_note = ""
+        if comparison.adjusted and comparison.ex_rights_counts.get(label):
+            raw_change = float(comparison.raw_metrics[label]["period_return_percent"])
+            raw_note = f"<small>未還原 {raw_change:+.2f}%</small>"
         rows.append(
             "<tr>"
             f'<th scope="row"><i class="sl-swatch" style="background:{color}"></i>{escape(label)}</th>'
             f'<td class="sl-mono" data-label="期初 100 元變成">{100 + change:,.1f} 元</td>'
-            f'<td class="sl-mono is-{trend}" data-label="期間漲跌">{change:+.2f}%</td>'
+            f'<td class="sl-mono is-{trend}" data-label="期間漲跌">{change:+.2f}%{raw_note}</td>'
             f'<td class="sl-mono" data-label="年化波動">{annual:.1f}%<small>{escape(band(annual) or "")}</small></td>'
             f'<td class="sl-mono is-down" data-label="最大回撤">{float(m["max_drawdown_percent"]):.2f}%</td>'
             "</tr>"
         )
     points = "".join(f"<li>{_bold_md(point)}</li>" for point in comparison_points(comparison))
+    title = "多檔比較（已還原權息）" if comparison.adjusted else "多檔比較"
     return (
         '<div class="sl-plain sl-compare is-ready">'
-        '<div class="sl-plain__text"><p class="sl-plain__title">多檔比較</p>'
+        f'<div class="sl-plain__text"><p class="sl-plain__title">{title}</p>'
         f'<ul class="sl-plain__list">{points}</ul></div>'
         '<div class="sl-compare__table"><table>'
         "<thead><tr><th>標的</th><th>期初 100 元變成</th><th>期間漲跌</th>"
@@ -468,21 +473,41 @@ def render_compare_card(comparison: Any | None = None, message: str | None = Non
 
 
 def build_compare_chart(comparison: Any) -> go.Figure:
-    """Each series rescaled to 100 on the first shared date."""
+    """Each series rescaled to 100 on the first shared date.
+
+    When the comparison is ex-rights adjusted, a series that paid out in the
+    period also gets a thin dotted line with its raw (unadjusted) path.
+    """
 
     figure = go.Figure()
     data = comparison.normalized
+    adjusted = getattr(comparison, "adjusted", False)
     for index, label in enumerate(comparison.labels):
+        color = SERIES_COLORS[index % len(SERIES_COLORS)]
         figure.add_trace(
             go.Scatter(
                 x=data["Date"],
                 y=data[label],
-                name=label,
+                name=f"{label}（還原）" if adjusted and comparison.ex_rights_counts.get(label) else label,
+                legendgroup=label,
                 mode="lines",
-                line=dict(color=SERIES_COLORS[index % len(SERIES_COLORS)], width=2.2 if index == 0 else 1.8),
+                line=dict(color=color, width=2.2 if index == 0 else 1.8),
                 hovertemplate="%{y:,.1f} 元<extra>" + escape(label) + "</extra>",
             )
         )
+        if adjusted and comparison.ex_rights_counts.get(label):
+            figure.add_trace(
+                go.Scatter(
+                    x=comparison.raw_normalized["Date"],
+                    y=comparison.raw_normalized[label],
+                    name=f"{label}（未還原）",
+                    legendgroup=label,
+                    mode="lines",
+                    line=dict(color=color, width=1.2, dash="dot"),
+                    opacity=0.7,
+                    hovertemplate="%{y:,.1f} 元<extra>" + escape(label) + "（未還原）</extra>",
+                )
+            )
     figure.add_hline(
         y=100,
         line=dict(color="rgba(148,163,184,0.45)", width=1, dash="dot"),
