@@ -61,6 +61,9 @@ def _contains_prohibited_advice(text: str) -> bool:
     return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in _PROHIBITED_PATTERNS)
 
 
+contains_prohibited_advice = _contains_prohibited_advice
+
+
 def _safe_llm_output(
     llm: LLMCallable | None,
     role: str,

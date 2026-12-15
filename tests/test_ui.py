@@ -145,8 +145,11 @@ def test_analyze_csv_streams_real_stages(app_module, tmp_path, monkeypatch):
     assert last.count("is-done") == 5
     (
         plan, analysis, critique, report, trace, status, plain, risk, compare, compare_chart, download,
-        _monthly, _distribution,
+        _monthly, _distribution, followup, _chat,
     ) = frames[-1][3:]
+    # The first frame clears the previous follow-up; the last leaves a fresh context.
+    assert frames[0][16] is None and frames[0][17] == []
+    assert followup["points"] and followup["facts"]["observations"] > 0
     # The new charts arrive with the first metrics frame.
     assert any(hasattr(frame[14], "data") and hasattr(frame[15], "data") for frame in frames)
     assert any(item.get("name") == "describe_patterns" for item in trace)
@@ -175,6 +178,45 @@ def test_analyze_csv_streams_real_stages(app_module, tmp_path, monkeypatch):
     # The plain card and risk chart arrive with the first metrics frame.
     assert any("sl-plain is-ready" in str(frame[9]) for frame in frames)
     assert any(hasattr(frame[10], "data") for frame in frames)
+
+
+def test_followup_after_analysis(app_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    context = list(app_module.analyze_csv(str(SAMPLE), "整理", False))[-1][16]
+
+    steps = list(app_module.ask_followup("最大回撤是什麼意思？", [], context, False))
+    # Sending clears and locks the input; the answer unlocks it without
+    # touching its text (so a question typed meanwhile is not wiped).
+    assert steps[0][0][-1]["content"] == "_整理中…_"
+    assert steps[0][1] == {"__type__": "update", "value": "", "interactive": False}
+    assert len(steps[0]) == 2 + app_module.FOLLOWUP_BUTTONS
+    assert all(item == {"__type__": "update", "interactive": False} for item in steps[0][2:])
+    assert steps[-1][1] == {"__type__": "update", "interactive": True}
+    history = steps[-1][0]
+    assert [item["role"] for item in history] == ["user", "assistant"]
+    assert "**最大回撤**＝" in history[-1]["content"] and "離線規則" in history[-1]["content"]
+
+    # Gemini ticked but not configured: offline answer, labelled as such.
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    history = list(app_module.ask_followup("波動多大？", history, context, True))[-1][0]
+    assert len(history) == 4 and "Gemini 未設定" in history[-1]["content"]
+
+    # With a (fake) model, the answer is used once it passes the checks.
+    monkeypatch.setattr(app_module, "create_gemini_llm", lambda: (lambda _prompt: "這段期間的資料共有幾天，請看上方。"))
+    history = list(app_module.ask_followup("資料有幾天？", history, context, True))[-1][0]
+    assert "Gemini 回答" in history[-1]["content"]
+
+    refused = list(app_module.ask_followup("現在可以買嗎", [], context, False))[-1][0]
+    assert "不提供買賣建議" in refused[-1]["content"]
+    no_context = list(app_module.ask_followup("報酬多少", [], None, False))[-1][0]
+    assert "請先完成一次分析" in no_context[-1]["content"]
+    suggestion = list(app_module._ask_suggestion("哪個月表現最差？")([], context, False))[-1][0]
+    assert suggestion[0]["content"] == "哪個月表現最差？"
+    # Too long: one frame, nothing added, the typed text kept for editing.
+    with pytest.warns(UserWarning, match="300 字"):
+        too_long = list(app_module.ask_followup("問" * 301, history, context, False))
+    assert len(too_long) == 1 and too_long[0][0] == history
+    assert too_long[0][1] == {"__type__": "update", "interactive": True}
 
 
 def test_analyze_csv_marks_tool_failed_on_bad_csv(app_module, tmp_path, monkeypatch):
