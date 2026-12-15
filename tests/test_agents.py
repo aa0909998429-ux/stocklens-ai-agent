@@ -1,6 +1,6 @@
 import pytest
 
-from stocklens.agents import DISCLAIMER, run_multi_agent_analysis, run_stock_agents
+from stocklens.agents import DISCLAIMER, find_prohibited_advice, run_multi_agent_analysis, run_stock_agents
 
 
 def sample_metrics():
@@ -74,6 +74,49 @@ def test_unsafe_model_output_variants_fall_back(unsafe_text):
     )
     assert result["trace"][1]["mode"] == "fallback_safety"
     assert unsafe_text not in result["analysis"]
+
+
+@pytest.mark.parametrize(
+    "unsafe_text",
+    [
+        "不建議買進",  # still a trading directive
+        "這檔不錯建議買進",
+        "雖然沒有保證，但建議買進",
+        "沒什麼風險建議買進",
+        "沒有問題。目標價 120 元",
+        "目標價：120 元",
+    ],
+)
+def test_negation_words_elsewhere_do_not_hide_a_directive(unsafe_text):
+    assert find_prohibited_advice(unsafe_text) is not None
+
+
+@pytest.mark.parametrize(
+    "review_text",
+    [
+        "✅ 沒有建議買進或賣出",
+        "✅ 未出現目標價或保證獲利",
+        "✅ 未出現目標價、保證獲利",
+        "- 目標價：無",
+        "沒有任何「建議買進」的字眼",
+        "過去表現不代表未來一定會漲",
+        "本系統不保證獲利",
+        "沒有預測未來一定會上漲",
+    ],
+)
+def test_reporting_the_absence_of_advice_is_allowed(review_text):
+    assert find_prohibited_advice(review_text) is None
+
+
+def test_critic_review_with_negated_phrases_keeps_the_model_output(caplog):
+    review = "✅ 數字與指標一致\n✅ 沒有建議買進或賣出，也未出現目標價或保證獲利"
+    result = run_stock_agents(sample_metrics(), llm=lambda role, _p: review if role == "critic" else "安全說明")
+    assert result["trace"][2]["mode"] == "llm" and result["critique"] == review
+
+    with caplog.at_level("WARNING", logger="stocklens.safety"):
+        rejected = run_stock_agents(sample_metrics(), llm=lambda role, _p: "建議逢低布局" if role == "critic" else "安全說明")
+    assert rejected["trace"][2]["mode"] == "fallback_safety"
+    assert any("critic" in record.getMessage() and "逢低布局" in record.getMessage() for record in caplog.records)
 
 
 def test_unsafe_model_output_falls_back():

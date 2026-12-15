@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import logging
 import re
 from typing import Any, Callable, Mapping
 
@@ -57,11 +58,52 @@ def _compact_metrics(metrics: Mapping[str, Any]) -> str:
     return json.dumps(dict(metrics), ensure_ascii=False, sort_keys=True, default=str)
 
 
+# A reviewer (the Critic) has to *mention* these phrases to report their
+# absence: 「沒有建議買進」「未出現目標價」「目標價：無」.  Such a match is
+# ignored only when the negation sits right before it (optionally with a few
+# reporting words in between) or a colon-answer right after it.  A bare 「不」
+# is not enough: 「不建議買進」 is still a trading directive.
+_NEGATED_BEFORE = re.compile(
+    r"(?:沒有|沒|未|無|並無|並非|非|禁止|避免|不含|不包含|不得|不可|不能|不應|不代表|不等於|無法)"
+    r"(?:任何|出現|提到|提出|包含|含有|給出|給|使用|涉及|發現|有|說|預測|做出|寫出|類似|像是|關於)*"
+    # 「未出現目標價或保證獲利」: the negation also covers the next listed item
+    r"(?:[「『\"“']?[^，。；！？\n,.;!?]{1,10}?[」』\"”']?(?:或|和|、|及|與|跟|以及))?"
+    r"[「『\"“'（(]?\s*$"
+)
+_NEGATED_AFTER = re.compile(r"^[」』\"”'）)]?\s*[：:]\s*(?:無|沒有|否|未|不存在)")
+_NEGATED_GUARANTEE = re.compile(r"(?:不|不能|無法|沒有人能|沒人能)\s*$")
+_CONTEXT = 20
+
+logger = logging.getLogger("stocklens.safety")
+
+
+def find_prohibited_advice(text: str) -> str | None:
+    """The first trading directive in ``text`` with a little context, or ``None``."""
+
+    for pattern in _PROHIBITED_PATTERNS:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            before = text[max(0, match.start() - 24) : match.start()]
+            after = text[match.end() : match.end() + 8]
+            if _NEGATED_BEFORE.search(before) or _NEGATED_AFTER.search(after):
+                continue
+            # 「不保證獲利」 denies the guarantee rather than giving one.
+            if match.group(0).startswith("保證") and _NEGATED_GUARANTEE.search(before):
+                continue
+            return text[max(0, match.start() - _CONTEXT) : match.end() + _CONTEXT]
+    return None
+
+
 def _contains_prohibited_advice(text: str) -> bool:
-    return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in _PROHIBITED_PATTERNS)
+    return find_prohibited_advice(text) is not None
 
 
 contains_prohibited_advice = _contains_prohibited_advice
+
+
+def log_rejected_output(role: str, text: str) -> None:
+    """Record why a model answer was replaced (server log only, not the page)."""
+
+    logger.warning("rejected %s output for a trading directive near: %r", role, find_prohibited_advice(text))
 
 
 def _safe_llm_output(
@@ -84,6 +126,7 @@ def _safe_llm_output(
         return fallback(), "fallback_empty"
     output = output.strip()
     if _contains_prohibited_advice(output):
+        log_rejected_output(role, output)
         return fallback(), "fallback_safety"
     return output, "llm"
 
