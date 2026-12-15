@@ -6,6 +6,7 @@ from stocklens.followup import (
     answer_followup,
     build_context,
     build_prompt,
+    definitions_for,
     format_answer,
     is_advice_question,
     offline_answer,
@@ -113,6 +114,22 @@ def test_prompt_carries_rules_facts_and_recent_history(context):
     assert "最多跌了 40.9%" in prompt and "-40.9123" in prompt and "0050 漲 5.1%" in prompt
     assert "問題9" in prompt and "問題3" not in prompt  # only the last turns
     assert prompt.endswith("使用者的追問：那波動呢？")
+
+
+def test_prompt_includes_definitions_for_terms_in_the_question(context):
+    prompt = build_prompt("最大回撤是什麼意思？", context)
+    assert "名詞解釋（程式提供" in prompt and "**最大回撤**＝" in prompt and "先用下方「名詞解釋」" in prompt
+    assert "名詞解釋（程式提供" not in build_prompt("哪個月表現最差？", context)
+    assert definitions_for("除權息還原後差多少") == [
+        item for item in definitions_for("還原權息 除權息")
+    ]
+
+
+def test_glossary_example_numbers_are_allowed_only_when_given(context):
+    reply = "最大回撤＝從高點往下跌最多的幅度，例如 100 元跌到 70 元就是 30%。這次最多跌了 40.9%。"
+    assert answer_followup("最大回撤是什麼意思？", context, llm=lambda _p: reply).mode == "llm"
+    # The same 30% for a question that got no glossary entry is not from the analysis.
+    assert answer_followup("哪個月表現最差？", context, llm=lambda _p: reply).mode == "fallback_numbers"
 
 
 def test_input_validation_and_missing_context():
