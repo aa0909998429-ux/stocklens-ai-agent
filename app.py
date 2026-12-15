@@ -57,6 +57,13 @@ from stocklens.data_sources import DataSourceError, load_csv_data
 from stocklens.gemini import GeminiConfigurationError, create_gemini_llm
 from stocklens.compare import MAX_SERIES, compare_series, comparison_points
 from stocklens.ex_rights import describe_ex_rights, iter_ex_rights, symbol_from_filename
+from stocklens.followup import (
+    MAX_QUESTION_CHARS,
+    FollowupAnswer,
+    answer_followup,
+    build_context,
+    format_answer,
+)
 from stocklens.periods import PERIOD_ALL, PERIOD_CHOICES, PERIOD_CUSTOM, select_period
 from stocklens.plain_language import plain_points
 from stocklens.report_export import build_report_html, write_report_file
@@ -240,7 +247,8 @@ def analyze(
     the pipeline panel never shows a stage as done before it is.
     Output order: pipeline, kpis, chart, plan, analysis, critique, report,
     trace, status, plain card, risk chart, compare card, compare chart,
-    report download, monthly chart, distribution chart.
+    report download, monthly chart, distribution chart, follow-up context
+    (state), follow-up chat.
     """
 
     keep = _no_change
@@ -264,6 +272,8 @@ def analyze(
             outputs.get("download", keep()),
             outputs.get("monthly", keep()),
             outputs.get("distribution", keep()),
+            outputs.get("followup", keep()),
+            outputs.get("chat", keep()),
         )
 
     use_twse = source_mode == SOURCE_TWSE
@@ -280,8 +290,14 @@ def analyze(
 
     # Stage 1: Python Tool ---------------------------------------------------
     states["tool"] = StageState("active", "正在讀取資料…")
-    # A new run clears the previous download so an old report is never offered.
-    yield frame("Python Tool 正在讀取資料", download=gr.update(value=None, interactive=False))
+    # A new run clears the previous download and follow-up conversation, so
+    # nothing from an old analysis is offered or answered.
+    yield frame(
+        "Python Tool 正在讀取資料",
+        download=gr.update(value=None, interactive=False),
+        followup=None,
+        chat=[],
+    )
     try:
         if use_twse:
             loaded = None
@@ -552,6 +568,12 @@ def analyze(
     except Exception as exc:  # the on-page report is still complete
         download = gr.update(value=None, interactive=False)
         trace_json.append({"type": "tool", "name": "build_report_html", "error": str(exc)})
+    followup_context = build_context(
+        facts,
+        source=source_name,
+        points=plain_points(facts),
+        comparison=comparison_points(comparison) if comparison else None,
+    )
     status = (
         f"**執行模式：** {model_status}  \n"
         f"**使用 LLM 的 Agent：** {'是' if agent_result['used_llm'] else '否'}  \n"
@@ -567,7 +589,80 @@ def analyze(
         trace=trace_json,
         status=status,
         download=download,
+        followup=followup_context,
     )
+
+
+FOLLOWUP_SUGGESTIONS = (
+    "最大回撤是什麼意思？",
+    "哪個月表現最差？",
+    "除權息對結果影響多大？",
+    "為什麼會跌這麼多？",
+)
+
+
+def _followup_llm(use_gemini: bool):
+    """Prompt-to-text callable for follow-ups, or ``None`` with a reason."""
+
+    if not use_gemini:
+        return None, None
+    try:
+        return create_gemini_llm(), None
+    except GeminiConfigurationError as exc:
+        return None, str(exc)
+
+
+FOLLOWUP_BUTTONS = 1 + len(FOLLOWUP_SUGGESTIONS)  # 「送出」 plus the suggestion chips
+
+
+def _followup_frame(history, box, interactive: bool):
+    """``(chat, question box, send button, *chips)`` for the follow-up outputs."""
+
+    lock = gr.update(interactive=interactive)
+    return (history, gr.update(interactive=interactive, **box), *([lock] * FOLLOWUP_BUTTONS))
+
+
+def ask_followup(question: str, history: list | None, context: dict | None, use_gemini: bool):
+    """Answer one follow-up about the finished analysis (a generator).
+
+    First yields the question with a placeholder reply and locks the input
+    (so a second question cannot overwrite the conversation while the first
+    is answered), then the real answer with the input unlocked.  Answers
+    only use ``context``, the snapshot the last analysis left in the page.
+    """
+
+    history = list(history or [])
+    question = str(question or "").strip()
+    try:
+        if not question:
+            raise ValueError("請輸入想追問的問題")
+        if len(question) > MAX_QUESTION_CHARS:
+            raise ValueError(f"問題太長了，請縮短到 {MAX_QUESTION_CHARS} 字以內")
+    except ValueError as exc:
+        gr.Warning(str(exc))
+        yield _followup_frame(history, {}, True)  # keep the typed text to edit
+        return
+    pending = history + [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": "_整理中…_"},
+    ]
+    yield _followup_frame(list(pending), {"value": ""}, False)
+    llm, config_error = _followup_llm(bool(use_gemini))
+    answer = answer_followup(question, context, history=history, llm=llm)
+    if config_error and answer.mode == "deterministic" and context:
+        answer = FollowupAnswer(answer.text, "fallback_config")
+    pending[-1] = {"role": "assistant", "content": format_answer(answer)}
+    # The box's text is left alone: whatever was typed meanwhile stays.
+    yield _followup_frame(pending, {}, True)
+
+
+def _ask_suggestion(text: str):
+    """Handler for a suggested-question button: asks ``text`` directly."""
+
+    def handler(history, context, use_gemini):
+        yield from ask_followup(text, history, context, use_gemini)
+
+    return handler
 
 
 def analyze_csv(file_path: str | None, question: str, use_gemini: bool):
@@ -867,6 +962,43 @@ with gr.Blocks(
                 show_label=False,
                 elem_id="sl-compare-chart",
             )
+        gr.HTML(
+            '<p class="sl-chart-title"><b>追問</b>'
+            "<span>針對這次的結果提問；回答只會使用上面算出的數字，不提供買賣建議或預測</span></p>",
+            apply_default_css=False,
+            js_on_load=None,
+        )
+        with gr.Column(elem_classes=["sl-panel", "sl-panel--followup"], elem_id="sl-followup"):
+            followup_state = gr.State(None)
+            followup_chat = gr.Chatbot(
+                value=[],
+                show_label=False,
+                height=380,
+                placeholder="完成分析後，可以在這裡追問，例如「最大回撤是什麼意思？」",
+                elem_id="followup-chat",
+                buttons=["copy"],
+            )
+            with gr.Row(equal_height=True, elem_id="followup-input"):
+                followup_box = gr.Textbox(
+                    show_label=False,
+                    placeholder="輸入問題後按 Enter 或「送出」",
+                    max_lines=2,
+                    scale=5,
+                    elem_id="followup-box",
+                )
+                followup_button = gr.Button(
+                    "送出", variant="primary", scale=1, min_width=88, elem_id="followup-send"
+                )
+            with gr.Row(elem_id="followup-suggestions"):
+                suggestion_buttons = [
+                    gr.Button(text, size="sm", elem_classes=["sl-chip"]) for text in FOLLOWUP_SUGGESTIONS
+                ]
+            gr.Markdown(
+                "勾選「使用 Gemini」且已設定 GEMINI_API_KEY 時由 Gemini 回答，"
+                "回答中的百分比必須對得上分析結果、也不能含交易指示，否則改用離線規則；"
+                "未啟用時由離線規則從分析結果挑出相關段落。問買賣、目標價或未來走勢時不會回答。",
+                elem_classes=["sl-hint"],
+            )
 
     # 05 Agent reports ---------------------------------------------------------
     with gr.Column(elem_id="sl-reports", elem_classes=["sl-section"]):
@@ -957,6 +1089,8 @@ with gr.Blocks(
             report_download,
             monthly_chart,
             distribution_chart,
+            followup_state,
+            followup_chat,
         ],
         # The pipeline panel is the progress indicator; Gradio's overlay would hide it.
         show_progress="hidden",
@@ -978,6 +1112,17 @@ with gr.Blocks(
         lambda: str(SAMPLE_CSV),
         outputs=csv_file,
     )
+
+    followup_inputs = [followup_box, followup_chat, followup_state, use_gemini_box]
+    followup_outputs = [followup_chat, followup_box, followup_button, *suggestion_buttons]
+    followup_button.click(ask_followup, inputs=followup_inputs, outputs=followup_outputs)
+    followup_box.submit(ask_followup, inputs=followup_inputs, outputs=followup_outputs)
+    for button, text in zip(suggestion_buttons, FOLLOWUP_SUGGESTIONS):
+        button.click(
+            _ask_suggestion(text),
+            inputs=[followup_chat, followup_state, use_gemini_box],
+            outputs=followup_outputs,
+        )
 
     period_box.change(
         lambda choice: gr.update(visible=choice == PERIOD_CUSTOM),
