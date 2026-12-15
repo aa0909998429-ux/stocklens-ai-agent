@@ -51,6 +51,43 @@ def test_comparison_text_is_plain_and_safe():
     assert not any(contains_investment_advice(point) for point in points)
 
 
+def test_adjusted_comparison_removes_the_payout_from_one_series():
+    from datetime import date
+
+    from stocklens.ex_rights import ExRightEvent
+
+    # B goes ex-dividend on 12/04: previous close 210 -> reference 200 (a
+    # 10-point payout), and closes 190 that day.  A pays nothing.
+    event = ExRightEvent(date(2026, 12, 4), "B", "B", "息", 210.0, 200.0, 10.0)
+    outside = ExRightEvent(date(2026, 12, 1), "B", "B", "息", 1.0, 0.5, 0.5)  # before the shared dates
+    result = compare_series({"A": A, "B": B}, {"A": [], "B": [event, outside]})
+    assert result.adjusted and result.ex_rights_counts == {"A": 0, "B": 1}
+    factor = 200 / 210
+    # Raw B: 200 -> 190 on the ex-day is -5%; adjusted, 200*factor -> 190.
+    assert result.raw_normalized["B"].tolist() == pytest.approx([100.0, 105.0, 95.0])
+    assert result.normalized["B"].tolist() == pytest.approx([100.0, 105.0, 95 / factor])
+    assert result.normalized["A"].tolist() == pytest.approx(result.raw_normalized["A"].tolist())
+    assert result.metrics["B"]["period_return_percent"] > result.raw_metrics["B"]["period_return_percent"]
+
+    text = "\n".join(comparison_points(result))
+    assert "**已還原權息**" in text and "B 1 次" in text and "未還原是 -5.0%" in text
+    assert "未還原是" not in next(point for point in comparison_points(result) if point.startswith("**A**"))
+    html = render_compare_card(result)
+    assert "多檔比較（已還原權息）" in html and "未還原 -5.00%" in html
+    names = [trace.name for trace in build_compare_chart(result).data]
+    assert names == ["A", "B（還原）", "B（未還原）"]
+
+
+def test_comparison_stays_raw_and_says_why_without_every_series_events():
+    missing = compare_series({"A": A, "B": B}, {"A": []})
+    assert not missing.adjusted and missing.adjust_note == "部分比較對象沒有除權息資料"
+    plain = compare_series({"A": A, "B": B}, adjust_note="主要資料沒有股票代號，無法查除權息")
+    text = "\n".join(comparison_points(plain))
+    assert "**未還原權息**：主要資料沒有股票代號" in text
+    assert "多檔比較（已還原權息）" not in render_compare_card(plain)
+    assert "**未還原權息**" not in "\n".join(comparison_points(compare_series({"A": A, "B": B})))
+
+
 def test_compare_card_and_chart():
     result = compare_series({"A <x>": A, "B": B})
     html = render_compare_card(result)

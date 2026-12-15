@@ -346,6 +346,7 @@ def analyze(
     # never stops the analysis.
     ex_symbol = loaded.symbol if use_twse else symbol_from_filename(file_path)
     ex_trace: dict = {"type": "tool", "name": "fetch_ex_rights", "arguments": {"symbol": ex_symbol}}
+    main_events = None  # the main series' ex-rights events, once known
     if ex_symbol is None:
         facts.update(ex_rights_checked=False, ex_rights_note=NO_SYMBOL_NOTE)
         ex_trace["result"] = {"skipped": "unknown symbol"}
@@ -361,6 +362,7 @@ def analyze(
                 else:
                     events = item.get(ex_symbol, [])
             ex_facts = describe_ex_rights(data, events)
+            main_events = events
             facts.update(ex_facts)
             ex_trace["result"] = ex_facts
             if ex_facts["ex_rights_events"]:
@@ -376,6 +378,7 @@ def analyze(
     if compare_symbols:
         try:
             series = {label: data}
+            codes = {label: ex_symbol}
             first_month, last_month = months_covering(
                 data["Date"].iloc[0].date(), data["Date"].iloc[-1].date()
             )
@@ -389,11 +392,48 @@ def analyze(
                         yield frame("Python Tool 正在下載比較資料")
                     else:
                         result = item
-                series[f"{result.symbol} {result.name}" if result.name else result.symbol] = result.data
+                compare_label = f"{result.symbol} {result.name}" if result.name else result.symbol
+                series[compare_label] = result.data
+                codes[compare_label] = result.symbol
             if len(series) >= 2:
-                comparison = compare_series(series)
+                # Compare on dividend-adjusted prices when every series' ex-rights
+                # days are known; otherwise compare raw prices and say why.
+                ex_map, adjust_note = None, None
+                if main_events is None:
+                    adjust_note = (
+                        "主要資料的除權息資料無法取得" if ex_symbol else "主要資料沒有股票代號，無法查除權息"
+                    )
+                else:
+                    try:
+                        found: dict = {}
+                        others = [code for name, code in codes.items() if name != label]
+                        for item in iter_ex_rights(
+                            others, data["Date"].iloc[0].date(), data["Date"].iloc[-1].date(), cache_dir=cache_dir
+                        ):
+                            if isinstance(item, FetchProgress):
+                                states["tool"] = StageState("active", "比較資料：" + _fetch_progress_text(item))
+                                yield frame("Python Tool 正在讀取比較對象的除權息資料")
+                            else:
+                                found = item
+                        ex_map = {
+                            name: main_events if name == label else found.get(code, [])
+                            for name, code in codes.items()
+                        }
+                    except (DataSourceError, ValueError) as exc:
+                        adjust_note = f"比較對象的除權息資料無法取得（{exc}）"
+                comparison = compare_series(series, ex_map, adjust_note=adjust_note)
+                facts["comparison_adjusted_for_ex_rights"] = comparison.adjusted
                 facts["comparison"] = [
-                    {"label": name, **comparison.metrics[name]} for name in comparison.labels
+                    {
+                        "label": name,
+                        **comparison.metrics[name],
+                        **(
+                            {"unadjusted_period_return_percent": comparison.raw_metrics[name]["period_return_percent"]}
+                            if comparison.adjusted
+                            else {}
+                        ),
+                    }
+                    for name in comparison.labels
                 ]
         except (DataSourceError, ValueError) as exc:
             compare_message = f"比較資料無法取得：{exc}（主要分析不受影響）"
@@ -523,7 +563,11 @@ def analyze(
                     "name": "compare_series",
                     "result": {
                         "shared_days": comparison.shared_days,
+                        "adjusted_for_ex_rights": comparison.adjusted,
+                        "ex_rights_counts": comparison.ex_rights_counts,
+                        "adjust_note": comparison.adjust_note,
                         "metrics": comparison.metrics,
+                        "unadjusted_metrics": comparison.raw_metrics,
                     },
                 }
             ]
@@ -548,7 +592,14 @@ def analyze(
         ("單日漲跌分布", "每根長條是落在該漲跌範圍的天數；超過 ±3% 的天數另外標色。", distribution_figure),
     ]
     if comparison:
-        figures.append(("多檔比較", "每檔都從共同第一天的 100 元開始。", build_compare_chart(comparison)))
+        figures.append(
+            (
+                "多檔比較",
+                "每檔都從共同第一天的 100 元開始"
+                + ("；實線已還原權息，虛線是未還原的原始價格。" if comparison.adjusted else "（未還原權息）。"),
+                build_compare_chart(comparison),
+            )
+        )
     try:
         html = build_report_html(
             title=f"StockLens 分析報告｜{label}",

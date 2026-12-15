@@ -341,6 +341,47 @@ def test_analyze_twse_mode_with_comparison(app_module, tmp_path, monkeypatch):
     compare_html = next(str(frame[11]) for frame in frames if "sl-compare is-ready" in str(frame[11]))
     assert "0050 測試證券" in compare_html
     assert download["interactive"] is True
+    # The comparison is made on adjusted prices: 00894 paid, 0050 did not.
+    compare_step = next(item for item in trace if item.get("name") == "compare_series")
+    assert compare_step["result"]["adjusted_for_ex_rights"] is True
+    assert compare_step["result"]["ex_rights_counts"] == {"00894 測試證券": 1, "0050 測試證券": 0}
+    assert "多檔比較（已還原權息）" in compare_html and "未還原 +7.50%" in compare_html
+    assert "**已還原權息**" in report
+    followup = last[16]
+    adjusted_00894 = next(item for item in followup["facts"]["comparison"] if item["label"].startswith("00894"))
+    assert adjusted_00894["unadjusted_period_return_percent"] == pytest.approx(7.5)
+    assert adjusted_00894["period_return_percent"] == pytest.approx((43 / (40 * 39.5 / 41) - 1) * 100, abs=1e-3)
+
+
+def test_analyze_comparison_stays_raw_when_ex_rights_lookup_fails(app_module, tmp_path, monkeypatch):
+    from stocklens import twse_history
+
+    monkeypatch.setattr(app_module, "ROOT", tmp_path)
+    monkeypatch.setattr(twse_history, "MIN_INTERVAL", 0)
+    loader = _fake_twse_loader({"00894": {"202611": [40, 41, 39, 42, 43]}, "0050": {"202611": [100, 101, 102, 101, 103]}})
+    real_iter = twse_history.iter_twse_history
+    monkeypatch.setattr(
+        app_module, "iter_twse_history", lambda *args, **kwargs: real_iter(*args, json_loader=loader, **kwargs)
+    )
+    calls = []
+
+    def flaky_ex_rights(symbols, *args, **kwargs):
+        calls.append(list(symbols))
+        if len(calls) == 1:  # the main series' lookup works ...
+            yield {symbol: [] for symbol in symbols}
+            return
+        raise app_module.DataSourceError("證交所逾時")  # ... the comparison's does not
+
+    monkeypatch.setattr(app_module, "iter_ex_rights", flaky_ex_rights)
+    last = list(
+        app_module.analyze(app_module.SOURCE_TWSE, None, "00894", "2026-11", "2026-11", "0050", "比較", False)
+    )[-1]
+    assert calls == [["00894"], ["0050"]]
+    assert last[0].count("is-done") == 5
+    compare_step = next(item for item in last[7] if item.get("name") == "compare_series")
+    assert compare_step["result"]["adjusted_for_ex_rights"] is False
+    assert "比較對象的除權息資料無法取得（證交所逾時）" in compare_step["result"]["adjust_note"]
+    assert "**未還原權息**" in last[6]
 
 
 def test_analyze_comparison_failure_does_not_stop_main_run(app_module, tmp_path, monkeypatch):
